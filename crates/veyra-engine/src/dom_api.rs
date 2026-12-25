@@ -29,7 +29,7 @@ fn element_scroll_state(
         );
         return (true, s.scroll, max);
     }
-    let m = s.metrics.get(&n).copied().unwrap_or_default();
+    let m = s.layout_metrics().get(&n).copied().unwrap_or_default();
     let pad = m.border_box.inset(&m.border);
     let cw = pad.w.max(0.0);
     let ch = pad.h.max(0.0);
@@ -1370,7 +1370,7 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
                 }
             }
             let s = st.borrow();
-            let metrics = s.metrics.get(&n).copied().unwrap_or_default();
+            let metrics = s.layout_metrics().get(&n).copied().unwrap_or_default();
             let rect = metrics.border_box;
             // `clientWidth`/`clientHeight` are the padding box: borders and a
             // classic scrollbar are excluded. `scrollWidth`/`scrollHeight` are
@@ -2292,7 +2292,7 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
         let mut best: Option<(usize, NodeId)> = None;
         {
             let s = st.borrow();
-            for (n, r) in &s.boxes {
+            for (n, r) in s.layout_boxes() {
                 if r.contains(Point::new(x, y)) && n.index() > 0 {
                     let mut depth = 0;
                     let mut cur = Some(*n);
@@ -3266,7 +3266,7 @@ pub(crate) fn geometry_of(state: &Rc<RefCell<DomState>>, node: NodeId) -> Rect {
             }
         }
     }
-    let hit = state.borrow().boxes.get(&node).copied();
+    let hit = state.borrow().layout_boxes().get(&node).copied();
     hit.or_else(|| crate::page::Page::svg_rect_of(state, node))
         .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0))
 }

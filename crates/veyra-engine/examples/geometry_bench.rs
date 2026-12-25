@@ -46,7 +46,7 @@ fn run_once(url: &str) -> (String, String) {
         })
         .unwrap_or((0, 0, 0, 0, 0));
     let line = format!(
-        "GEOM {{\"result\":{},\"flush_calls\":{},\"full_flush_calls\":{},\"boxes_laid\":{},\"flush_ms\":{:.3},\"flush_cpu_ms\":{:.3},\"flush_layout_only_ms\":{:.3},\"full_layouts\":{},\"subtree_layouts\":{},\"flush_style_ms\":{:.3},\"mirror_copies\":{},\"mirror_text_copies\":{},\"style_snapshots\":{},\"style_comparisons\":{},\"restyle_snapshots\":{},\"patch_group_fragments\":{},\"patch_group_calls\":{},\"patch_group_vecs\":{},\"patch_path_removes\":{},\"patch_path_inserts\":{},\"patch_text_scanned\":{},\"patch_text_spliced\":{},\"patch_full_finishes\":{},\"patch_incremental_finishes\":{},\"finish_tree_calls\":{},\"finish_tree_incremental_calls\":{},\"finish_tree_skipped\":{},\"finish_tree_overflow_passes\":{},\"finish_tree_ns\":{},\"errors\":{}}}",
+        "GEOM {{\"result\":{},\"flush_calls\":{},\"full_flush_calls\":{},\"boxes_laid\":{},\"flush_ms\":{:.3},\"flush_cpu_ms\":{:.3},\"flush_layout_only_ms\":{:.3},\"full_layouts\":{},\"subtree_layouts\":{},\"flush_style_ms\":{:.3},\"mirror_copies\":{},\"mirror_text_copies\":{},\"style_snapshots\":{},\"style_comparisons\":{},\"restyle_snapshots\":{},\"patch_group_fragments\":{},\"patch_group_calls\":{},\"patch_group_vecs\":{},\"patch_group_skips\":{},\"fallback_relayouts\":{},\"patch_path_removes\":{},\"patch_path_inserts\":{},\"patch_text_scanned\":{},\"patch_text_spliced\":{},\"patch_full_finishes\":{},\"patch_incremental_finishes\":{},\"finish_tree_calls\":{},\"finish_tree_incremental_calls\":{},\"finish_tree_skipped\":{},\"finish_tree_overflow_passes\":{},\"finish_tree_ns\":{},\"flush_copy_box_entries\":{},\"flush_copy_metric_entries\":{},\"flush_copy_skipped\":{},\"patch_text_shift_scans\":{},\"patch_text_shift_skipped\":{},\"patch_text_shift_fragments\":{},\"finish_tree_lookups_saved\":{},\"errors\":{}}}",
         result,
         s.flush_layout_calls,
         full_flush_calls,
@@ -65,6 +65,8 @@ fn run_once(url: &str) -> (String, String) {
         veyra_layout::layout::patch_group_fragment_count(),
         veyra_layout::layout::patch_group_call_count(),
         veyra_layout::layout::patch_group_vec_count(),
+        veyra_layout::layout::patch_group_skip_count(),
+        veyra_layout::layout::patch_fallback_relayout_count(),
         veyra_layout::layout::patch_path_remove_count(),
         veyra_layout::layout::patch_path_insert_count(),
         veyra_layout::layout::patch_text_scanned_count(),
@@ -76,6 +78,13 @@ fn run_once(url: &str) -> (String, String) {
         finish_skipped,
         finish_overflow,
         finish_ns,
+        s.flush_copy_box_entries,
+        s.flush_copy_metric_entries,
+        s.flush_copy_skipped,
+        veyra_layout::layout::patch_text_shift_scan_count(),
+        veyra_layout::layout::patch_text_shift_skip_count(),
+        veyra_layout::layout::patch_text_shift_fragment_count(),
+        veyra_layout::layout::finish_tree_lookup_save_count(),
         errors
     );
     (line, s.flush_layout_cpu_ns.to_string())

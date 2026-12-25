@@ -17,7 +17,7 @@ restyles = []
 pending = []
 for l in lines:
     if l.startswith('PROF_FLUSH '):
-        d = {k: int(v) for k, v in kv(l).items()}
+        d = {k: int(float(v)) for k, v in kv(l).items() if not k.endswith('_share') and not k.endswith('_ms')}
         d['events'] = pending
         flushes.append(d)
         pending = []
@@ -55,13 +55,41 @@ for label, subset in [('all', flushes),
                       ('full', [f for f in flushes if f.get('full')])]:
     if not subset:
         continue
-    sums = {k: sum(f.get(k, 0) for f in subset) for k in ('total_ns', 'style_ns', 'layout_ns', 'copy_ns', 'other_ns')}
+    phase_keys = ('style_ns', 'layout_ns', 'fragment_group_ns', 'copyback_ns', 'paint_prep_ns', 'other_ns')
+    sums = {k: sum(f.get(k, 0) for f in subset) for k in ('total_ns',) + phase_keys}
     # Split layout into transform-only vs other, and single vs finish, using events
     ev_sum = {}
     for f in subset:
         for e in f['events']:
             ev_sum[e['name']] = ev_sum.get(e['name'], 0) + e['total_ns']
-    print(f"BREAKDOWN {label} calls={len(subset)} total_ms={ms(sums['total_ns']):.3f} style_ms={ms(sums['style_ns']):.3f} layout_ms={ms(sums['layout_ns']):.3f} copy_ms={ms(sums['copy_ns']):.3f} other_ms={ms(sums['other_ns']):.3f}")
+    tot = sums['total_ns']
+    def share(ns):
+        return (ns / tot) if tot else 0.0
+    print(f"BREAKDOWN {label} calls={len(subset)} total_ms={ms(tot):.3f} " + " ".join(f"{k[:-3]}_ms={ms(sums[k]):.3f} {k[:-3]}_share={share(sums[k]):.4f}" for k in phase_keys))
+    for k in phase_keys:
+        print(f"PHASE {label} {k[:-3]} total_ms={ms(sums[k]):.3f} share={share(sums[k]):.4f}")
+    layout_sub_keys = (
+        ('layout_map_ns', 'block_patch_map'),
+        ('layout_children_ns', 'block_child_placement'),
+        ('layout_fixed_h_ns', 'fixed_height_block_patch'),
+        ('layout_abs_w_ns', 'absolute_children_width_patch'),
+        ('layout_table_ns', 'table_append'),
+        ('layout_transform_ns', 'transform_only'),
+        ('layout_finish_full_ns', 'finish_tree_full'),
+        ('layout_finish_incr_ns', 'finish_tree_incremental'),
+        ('layout_post_swap_ns', 'post_swap_shift'),
+        ('layout_post_text_ns', 'post_text_splice'),
+        ('layout_post_image_ns', 'post_image_splice'),
+        ('layout_prepare_ns', 'single_patch_prepare'),
+        ('layout_analysis_ns', 'single_patch_analysis'),
+        ('layout_absolute_ns', 'absolute_position_pass'),
+        ('layout_full_doc_ns', 'full_document_layout'),
+        ('layout_other_ns', 'other_layout'),
+    )
+    lsum = sums.get('layout_ns', 0)
+    for key, name in layout_sub_keys:
+        v = sum(f.get(key, 0) for f in subset)
+        print(f"PHASE layout_sub {label} {name} total_ms={ms(v):.3f} share={(v / lsum) if lsum else 0.0:.4f}")
     print(f"  layout_subtree_ms={ms(ev_sum.get('relayout_subtree', 0)):.3f} transform_only_ms={ms(ev_sum.get('try_relayout_transform_only', 0)):.3f} single_ms={ms(ev_sum.get('relayout_subtree_single', 0)):.3f} finish_tree_ms={ms(ev_sum.get('finish_tree', 0)):.3f} full_layout_ms={ms(ev_sum.get('layout_document_at', 0)):.3f}")
     r = [x for x in restyles]
     # restyle events are included in pending; derive from events
@@ -71,10 +99,10 @@ dirty = [f.get('dirty_roots', 0) for f in flushes]
 print(f"DIRTY_ROOTS median={med(dirty)} max={max(dirty) if dirty else 0}")
 if flushes:
     worst_dirty = max(flushes, key=lambda f: f.get('dirty_roots', 0))
-    print(f"MAX_DIRTY_ROOT_FLUSH dirty_roots={worst_dirty.get('dirty_roots')} total_ms={ms(worst_dirty['total_ns']):.3f} style_ms={ms(worst_dirty['style_ns']):.3f} layout_ms={ms(worst_dirty['layout_ns']):.3f} copy_ms={ms(worst_dirty['copy_ns']):.3f} other_ms={ms(worst_dirty['other_ns']):.3f} incremental={worst_dirty.get('incremental')} full={worst_dirty.get('full')}")
+    print(f"MAX_DIRTY_ROOT_FLUSH dirty_roots={worst_dirty.get('dirty_roots')} total_ms={ms(worst_dirty['total_ns']):.3f} style_ms={ms(worst_dirty['style_ns']):.3f} layout_ms={ms(worst_dirty['layout_ns']):.3f} fragment_group_ms={ms(worst_dirty.get('fragment_group_ns',0)):.3f} copyback_ms={ms(worst_dirty.get('copyback_ns',0)):.3f} paint_prep_ms={ms(worst_dirty.get('paint_prep_ns',0)):.3f} other_ms={ms(worst_dirty['other_ns']):.3f} incremental={worst_dirty.get('incremental')} full={worst_dirty.get('full')}")
     for e in worst_dirty['events']:
         print(f"  {e['name']} {ms(e['total_ns']):.3f}ms")
     worst = max(flushes, key=lambda f: f['total_ns'])
-    print(f"MAX_TIME_FLUSH total_ms={ms(worst['total_ns']):.3f} dirty_roots={worst.get('dirty_roots')} style_ms={ms(worst['style_ns']):.3f} layout_ms={ms(worst['layout_ns']):.3f} copy_ms={ms(worst['copy_ns']):.3f} incremental={worst.get('incremental')} full={worst.get('full')}")
+    print(f"MAX_TIME_FLUSH total_ms={ms(worst['total_ns']):.3f} dirty_roots={worst.get('dirty_roots')} style_ms={ms(worst['style_ns']):.3f} layout_ms={ms(worst['layout_ns']):.3f} fragment_group_ms={ms(worst.get('fragment_group_ns',0)):.3f} copyback_ms={ms(worst.get('copyback_ns',0)):.3f} paint_prep_ms={ms(worst.get('paint_prep_ns',0)):.3f} incremental={worst.get('incremental')} full={worst.get('full')}")
     for e in worst['events']:
         print(f"  {e['name']} {ms(e['total_ns']):.3f}ms")

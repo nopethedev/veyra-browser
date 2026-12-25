@@ -340,12 +340,24 @@ thread_local! {
     static PATCH_GROUP_FRAGMENTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_GROUP_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_GROUP_VECS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PATCH_GROUP_SKIPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PATCH_FALLBACK_RELAYOUTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_PATH_REMOVES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_PATH_INSERTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_TEXT_SCANNED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_TEXT_SPLICED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_FULL_FINISHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_INCREMENTAL_FINISHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PROFILE_FRAGMENT_GROUP_NS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // Layout-subphase ns for the current flush. Indices follow LAYOUT_SUB_NAMES.
+    static PROFILE_LAYOUT_SUB_NS: std::cell::Cell<[u64; 14]> = const { std::cell::Cell::new([0; 14]) };
+    // Nonzero while a caller already accounts for the nested finish_tree time.
+    static PROFILE_FINISH_TREE_SUPPRESS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static PATCH_TEXT_SHIFT_SCANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PATCH_TEXT_SHIFT_SKIPPED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PATCH_TEXT_SHIFT_FRAGMENTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // Hash lookups in finish_tree that the merged text/ink pass no longer does.
+    static FINISH_TREE_LOOKUPS_SAVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 pub fn reset_mirror_copy_counters() {
@@ -356,12 +368,18 @@ pub fn reset_mirror_copy_counters() {
     PATCH_GROUP_FRAGMENTS.with(|c| c.set(0));
     PATCH_GROUP_CALLS.with(|c| c.set(0));
     PATCH_GROUP_VECS.with(|c| c.set(0));
+    PATCH_GROUP_SKIPS.with(|c| c.set(0));
+    PATCH_FALLBACK_RELAYOUTS.with(|c| c.set(0));
     PATCH_PATH_REMOVES.with(|c| c.set(0));
     PATCH_PATH_INSERTS.with(|c| c.set(0));
     PATCH_TEXT_SCANNED.with(|c| c.set(0));
     PATCH_TEXT_SPLICED.with(|c| c.set(0));
     PATCH_FULL_FINISHES.with(|c| c.set(0));
     PATCH_INCREMENTAL_FINISHES.with(|c| c.set(0));
+    PATCH_TEXT_SHIFT_SCANS.with(|c| c.set(0));
+    PATCH_TEXT_SHIFT_SKIPPED.with(|c| c.set(0));
+    PATCH_TEXT_SHIFT_FRAGMENTS.with(|c| c.set(0));
+    FINISH_TREE_LOOKUPS_SAVED.with(|c| c.set(0));
 }
 
 pub fn patch_group_fragment_count() -> u64 {
@@ -374,6 +392,54 @@ pub fn patch_group_call_count() -> u64 {
 
 pub fn patch_group_vec_count() -> u64 {
     PATCH_GROUP_VECS.with(|c| c.get())
+}
+
+pub fn patch_group_skip_count() -> u64 {
+    PATCH_GROUP_SKIPS.with(|c| c.get())
+}
+
+pub fn patch_fallback_relayout_count() -> u64 {
+    PATCH_FALLBACK_RELAYOUTS.with(|c| c.get())
+}
+
+pub fn patch_text_shift_scan_count() -> u64 {
+    PATCH_TEXT_SHIFT_SCANS.with(|c| c.get())
+}
+
+pub fn patch_text_shift_skip_count() -> u64 {
+    PATCH_TEXT_SHIFT_SKIPPED.with(|c| c.get())
+}
+
+pub fn patch_text_shift_fragment_count() -> u64 {
+    PATCH_TEXT_SHIFT_FRAGMENTS.with(|c| c.get())
+}
+
+pub fn finish_tree_lookup_save_count() -> u64 {
+    FINISH_TREE_LOOKUPS_SAVED.with(|c| c.get())
+}
+
+/// Fragment grouping walk time accumulated for the current flush; only
+/// updated while `VEYRA_PROFILE_FLUSH=1` is on.
+pub fn reset_profile_fragment_group_ns() {
+    PROFILE_FRAGMENT_GROUP_NS.with(|c| c.set(0));
+    PROFILE_LAYOUT_SUB_NS.with(|c| c.set([0; 14]));
+    PROFILE_FINISH_TREE_SUPPRESS.with(|c| c.set(0));
+}
+
+pub fn profile_fragment_group_ns() -> u64 {
+    PROFILE_FRAGMENT_GROUP_NS.with(|c| c.get())
+}
+
+fn add_layout_sub(index: usize, ns: u64) {
+    PROFILE_LAYOUT_SUB_NS.with(|c| {
+        let mut a = c.get();
+        a[index] = a[index].saturating_add(ns);
+        c.set(a);
+    });
+}
+
+pub fn profile_layout_subphases() -> [u64; 14] {
+    PROFILE_LAYOUT_SUB_NS.with(|c| c.get())
 }
 
 pub fn patch_path_remove_count() -> u64 {
@@ -659,6 +725,27 @@ pub fn profile_guard(name: &'static str) -> Option<ProfGuard> {
     profile_on().then(|| ProfGuard::new(name))
 }
 
+/// Cached mapping of the old text/image fragments under one patched block to
+/// its direct child indices. Keyed by the DOM child epoch, the candidate node,
+/// the direct child node sequence and each fragment's (node, owner) sequence;
+/// a matching key proves the mapping is unchanged, so the grouping walk is
+/// skipped and only the cached index chains are reused.
+#[derive(Debug, Clone, Default)]
+pub struct FragmentGroupPlan {
+    candidate: Option<NodeId>,
+    child_epoch: u64,
+    key_hash: u64,
+    child_nodes: Vec<NodeId>,
+    text_keys: Vec<(Option<NodeId>, Option<NodeId>)>,
+    image_nodes: Vec<NodeId>,
+    text_child: Vec<u32>,
+    image_child: Vec<u32>,
+    text_head: Vec<usize>,
+    text_next: Vec<usize>,
+    image_head: Vec<usize>,
+    image_next: Vec<usize>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct LayoutTree {
     pub root: Option<LayoutBox>,
@@ -732,6 +819,8 @@ pub struct LayoutTree {
     /// this incremental flush. A later dirty root that resolves to the same
     /// candidate (or inside it) needs no second rebuild.
     pub laid_paths_this_flush: Vec<Vec<usize>>,
+    /// Reused fragment grouping plans for recent block-child patches.
+    pub fragment_group_plans: Vec<FragmentGroupPlan>,
 }
 
 #[derive(Clone, Debug)]
@@ -1130,6 +1219,10 @@ pub fn layout_document_at(
     scroll: Point,
 ) -> LayoutTree {
     let _prof = profile_guard("layout_document_at");
+    let prof_sub = profile_on();
+    if prof_sub {
+        PROFILE_FINISH_TREE_SUPPRESS.with(|c| c.set(c.get() + 1));
+    }
     let two_pass = styles.uses_anchor_positioning();
     let mut anchors: HashMap<String, Rect> = HashMap::new();
     let mut tree = layout_document_pass(doc, styles, fonts, images, viewport, scroll, &anchors);
@@ -1142,6 +1235,9 @@ pub fn layout_document_at(
             anchors = next;
             tree = layout_document_pass(doc, styles, fonts, images, viewport, scroll, &anchors);
         }
+    }
+    if prof_sub {
+        PROFILE_FINISH_TREE_SUPPRESS.with(|c| c.set(c.get().saturating_sub(1)));
     }
     tree
 }
@@ -2122,8 +2218,7 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
     #[allow(clippy::too_many_arguments)]
     fn walk(
         b: &mut LayoutBox,
-        text_bounds: &HashMap<NodeId, (f32, f32)>,
-        ink: &HashMap<NodeId, Rect>,
+        text_ink: &HashMap<NodeId, (f32, f32, Rect)>,
         own: &mut HashMap<NodeId, (Rect, LayoutKind)>,
         generated: &mut HashMap<NodeId, Rect>,
         out: &mut HashMap<NodeId, ElementMetrics>,
@@ -2186,13 +2281,12 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
         let pad = b.padding_box();
         let mut right = pad.right();
         let mut bottom = pad.bottom();
-        if let Some((tr, tb)) = b.node.and_then(|n| text_bounds.get(&n)) {
-            right = right.max(*tr);
-            bottom = bottom.max(*tb);
-        }
         let mut paint_r = b.rect;
         if let Some(n) = b.node {
-            if let Some(t) = ink.get(&n) {
+            FINISH_TREE_LOOKUPS_SAVED.with(|c| c.set(c.get() + 1));
+            if let Some((tr, tb, t)) = text_ink.get(&n) {
+                right = right.max(*tr);
+                bottom = bottom.max(*tb);
                 paint_r = paint_r.union(t);
             }
         }
@@ -2214,8 +2308,7 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
         for c in &mut b.children {
             let (cr, cb, cpb) = walk(
                 c,
-                text_bounds,
-                ink,
+                text_ink,
                 own,
                 generated,
                 out,
@@ -2283,14 +2376,14 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
         )
     }
     let Some(root) = tree.root.as_mut() else { return };
-    let mut text_bounds: HashMap<NodeId, (f32, f32)> = HashMap::new();
-    let mut ink: HashMap<NodeId, Rect> = HashMap::new();
+    let mut text_ink: HashMap<NodeId, (f32, f32, Rect)> = HashMap::with_capacity(tree.texts.len());
     for t in &tree.texts {
         let Some(n) = t.owner.or(t.node) else { continue };
-        let e = text_bounds.entry(n).or_insert((0.0, 0.0));
+        FINISH_TREE_LOOKUPS_SAVED.with(|c| c.set(c.get() + 1));
+        let e = text_ink.entry(n).or_insert((0.0, 0.0, t.rect));
         e.0 = e.0.max(t.rect.right());
         e.1 = e.1.max(t.rect.bottom());
-        ink.entry(n).and_modify(|r| *r = r.union(&t.rect)).or_insert(t.rect);
+        e.2 = e.2.union(&t.rect);
     }
     let mut content_w = root.rect.right();
     let mut content_h = root.rect.bottom();
@@ -2301,8 +2394,7 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
     let mut grid_tracks: HashMap<NodeId, GridTracks> = HashMap::new();
     walk(
         root,
-        &text_bounds,
-        &ink,
+        &text_ink,
         &mut own,
         &mut generated,
         &mut metrics,
@@ -2349,7 +2441,11 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
     tree.finish_tree_texts += finish_texts;
     tree.finish_tree_box_passes += 1;
     tree.finish_tree_text_passes += 1;
-    tree.finish_tree_ns += finish_started.elapsed().as_nanos() as u64;
+    let finish_elapsed = finish_started.elapsed();
+    tree.finish_tree_ns += finish_elapsed.as_nanos() as u64;
+    if PROFILE_FINISH_TREE_SUPPRESS.with(|c| c.get()) == 0 {
+        add_layout_sub(6, finish_elapsed.as_nanos() as u64);
+    }
 }
 
 fn fill_paint_bounds(b: &mut LayoutBox, ink: &HashMap<NodeId, Rect>) -> Rect {
@@ -2684,6 +2780,7 @@ pub fn relayout_subtree(
     dirty: &[NodeId],
 ) -> bool {
     let _prof = profile_guard("relayout_subtree");
+    let prof_sub = profile_on();
     tree.dirty_roots_collected += dirty.len() as u64;
     tree.dirty_roots_max = tree.dirty_roots_max.max(dirty.len() as u64);
     tree.last_changed_boxes.clear();
@@ -2706,9 +2803,15 @@ pub fn relayout_subtree(
     let mut work: Vec<NodeId> = dirty.to_vec();
     let mut append_handled = false;
     let mut table_fast: Option<TableAppendFast> = None;
-    if let Some((handled, boxes_built, fast)) =
-        try_relayout_table_append(doc, styles, fonts, images, viewport, tree, &work)
-    {
+    let table_t = prof_sub.then(Instant::now);
+    let mut table_res = try_relayout_table_append(doc, styles, fonts, images, viewport, tree, &work);
+    if table_res.is_none() {
+        table_res = try_relayout_table_columns_append(doc, styles, fonts, images, viewport, tree, &work);
+    }
+    if let Some(t) = table_t {
+        add_layout_sub(4, t.elapsed().as_nanos() as u64);
+    }
+    if let Some((handled, boxes_built, fast)) = table_res {
         work.retain(|n| !handled.contains(n));
         tree.boxes_laid += boxes_built;
         tree.boxes_laid_max = tree.boxes_laid_max.max(boxes_built);
@@ -2716,17 +2819,6 @@ pub fn relayout_subtree(
         append_handled = true;
         table_fast = fast;
         any = true;
-    } else if let Some((handled, boxes_built, fast)) =
-        try_relayout_table_columns_append(doc, styles, fonts, images, viewport, tree, &work)
-    {
-        work.retain(|n| !handled.contains(n));
-        tree.boxes_laid += boxes_built;
-        tree.boxes_laid_max = tree.boxes_laid_max.max(boxes_built);
-        tree.layout_frames += 1;
-        append_handled = true;
-        table_fast = fast;
-        any = true;
-        rebuild_box_path_cache(tree);
     }
     let mut append_incremental_done = false;
     if append_handled {
@@ -4517,6 +4609,8 @@ fn try_relayout_transform_only(
     dirty: &[NodeId],
 ) -> bool {
     let _prof = profile_guard("try_relayout_transform_only");
+    let prof_sub = profile_on();
+    let sub_t = prof_sub.then(Instant::now);
     if dirty.is_empty() {
         return false;
     }
@@ -4576,7 +4670,16 @@ fn try_relayout_transform_only(
     tree.table_geometry.clear();
     tree.last_changed_boxes.extend(changed.keys().copied());
     tree.last_damage_full = true;
+    if prof_sub {
+        PROFILE_FINISH_TREE_SUPPRESS.with(|c| c.set(c.get() + 1));
+    }
     finish_tree(tree, doc);
+    if prof_sub {
+        PROFILE_FINISH_TREE_SUPPRESS.with(|c| c.set(c.get().saturating_sub(1)));
+        if let Some(t) = sub_t {
+            add_layout_sub(5, t.elapsed().as_nanos() as u64);
+        }
+    }
     tree.last_maps_full = true;
     tree.layout_frames += 1;
     if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
@@ -4713,6 +4816,246 @@ fn translate_box_subtree_y(b: &mut LayoutBox, dy: f32) {
     }
 }
 
+fn style_height_only_changed(old: &ComputedStyle, new: &ComputedStyle) -> Option<f32> {
+    let Length::Px(old_px) = old.height else { return None };
+    let Length::Px(new_px) = new.height else { return None };
+    if (new_px - old_px).abs() < 0.001 {
+        return None;
+    }
+    let mut probe = new.clone();
+    probe.height = old.height;
+    if &probe != old {
+        return None;
+    }
+    Some(new_px)
+}
+
+fn style_width_only_changed(old: &ComputedStyle, new: &ComputedStyle) -> Option<f32> {
+    let Length::Px(old_px) = old.width else { return None };
+    let Length::Px(new_px) = new.width else { return None };
+    if (new_px - old_px).abs() < 0.001 {
+        return None;
+    }
+    let mut probe = new.clone();
+    probe.width = old.width;
+    if &probe != old {
+        return None;
+    }
+    Some(new_px)
+}
+
+fn collect_subtree_texts(
+    tree: &LayoutTree,
+    nodes: &HashSet<NodeId>,
+    out: &mut Vec<Rc<TextFragment>>,
+) {
+    for t in &tree.texts {
+        let inside = t.node.is_some_and(|n| nodes.contains(&n))
+            || t.owner.is_some_and(|n| nodes.contains(&n));
+        if inside {
+            out.push(Rc::clone(t));
+        }
+    }
+}
+
+/// Fixed-height block with no child boxes whose height alone changed. Its text
+/// runs and line layout are unchanged because width, padding, border and all
+/// other style inputs are the same; only the box height moves.
+fn try_patch_empty_block_height(
+    doc: &Document,
+    styles: &StyleEngine,
+    candidate: &LayoutBox,
+    node: NodeId,
+    dirty: &[NodeId],
+) -> Option<LayoutBox> {
+    if candidate.pseudo.is_some()
+        || candidate.kind != LayoutKind::Block
+        || candidate.style.display != Display::Block
+        || !matches!(candidate.style.position, Position::Static | Position::Relative)
+        || candidate.style.float != Float::None
+        || candidate.style.transform.is_some()
+        || candidate.style.opacity < 0.999
+        || candidate.clip
+        || !candidate.children.is_empty()
+        || candidate.style.height.is_auto()
+    {
+        return None;
+    }
+    if !dirty.iter().all(|d| *d == node) {
+        return None;
+    }
+    let old = &*candidate.style;
+    if !matches!(old.min_height, Length::Auto)
+        || !matches!(old.max_height, Length::Auto)
+        || old.aspect_ratio.is_some()
+    {
+        return None;
+    }
+    let new_style = styles.styles.get(&node)?;
+    let new_px = style_height_only_changed(old, new_style)?;
+    for p in [PseudoElement::Before, PseudoElement::After] {
+        if let Some(ps) = styles.pseudo_style_rc(node, p) {
+            if ps.content.is_some() && ps.display != Display::None {
+                return None;
+            }
+        }
+    }
+    // Only inline text/comment children: no element subtree can reflow.
+    if doc.children(node).iter().any(|c| doc.is_element(*c)) {
+        return None;
+    }
+    let old_px = match old.height {
+        Length::Px(v) => v,
+        _ => return None,
+    };
+    let pad = candidate.padding.vertical();
+    let border = candidate.border.vertical();
+    let old_content = match old.box_sizing {
+        BoxSizing::ContentBox => old_px,
+        BoxSizing::BorderBox => (old_px - pad - border).max(0.0),
+    };
+    let old_h = old_content + pad + border;
+    if (candidate.rect.h - old_h).abs() > 0.05
+        || (candidate.content.h - old_content).abs() > 0.05
+    {
+        return None;
+    }
+    let new_content = match new_style.box_sizing {
+        BoxSizing::ContentBox => new_px,
+        BoxSizing::BorderBox => (new_px - pad - border).max(0.0),
+    };
+    let new_h = new_content + pad + border;
+    if (new_h - candidate.rect.h).abs() < 0.01 {
+        return None;
+    }
+    let mut b = candidate.shallow_clone();
+    b.style = new_style.clone();
+    b.rect.h = new_h;
+    b.content.h = new_content;
+    b.scroll_size.w = b.content.w;
+    b.scroll_size.h = new_content;
+    if (b.paint_bounds.h - candidate.rect.h).abs() < 0.05 {
+        b.paint_bounds.h = new_h;
+    }
+    Some(b)
+}
+
+/// Fixed-height block whose width alone changed and whose only child boxes are
+/// absolute, fixed-size boxes with px left/top and auto right/bottom. Their
+/// boxes and text do not depend on the container width; only the container box
+/// and their cached containing-block width change.
+fn try_patch_absolute_children_width(
+    doc: &Document,
+    styles: &StyleEngine,
+    candidate: &LayoutBox,
+    node: NodeId,
+    dirty: &[NodeId],
+) -> Option<LayoutBox> {
+    if candidate.pseudo.is_some()
+        || candidate.kind != LayoutKind::Block
+        || candidate.style.display != Display::Block
+        || !matches!(candidate.style.position, Position::Static | Position::Relative)
+        || candidate.style.float != Float::None
+        || candidate.style.transform.is_some()
+        || candidate.style.opacity < 0.999
+        || candidate.clip
+        || candidate.children.is_empty()
+        || candidate.style.height.is_auto()
+    {
+        return None;
+    }
+    if !dirty.iter().all(|d| *d == node) {
+        return None;
+    }
+    let old = &*candidate.style;
+    if !matches!(old.min_height, Length::Auto)
+        || !matches!(old.max_height, Length::Auto)
+        || old.aspect_ratio.is_some()
+    {
+        return None;
+    }
+    let new_style = styles.styles.get(&node)?;
+    let new_px = style_width_only_changed(old, new_style)?;
+    for p in [PseudoElement::Before, PseudoElement::After] {
+        if let Some(ps) = styles.pseudo_style_rc(node, p) {
+            if ps.content.is_some() && ps.display != Display::None {
+                return None;
+            }
+        }
+    }
+    let dom_children = doc.children(node);
+    if dom_children.len() != candidate.children.len()
+        || dom_children.iter().any(|c| !doc.is_element(*c))
+    {
+        return None;
+    }
+    for (dom, ch) in dom_children.iter().zip(candidate.children.iter()) {
+        if ch.node != Some(*dom)
+            || ch.kind != LayoutKind::Block
+            || !ch.children.is_empty()
+            || ch.style.position != Position::Absolute
+            || ch.style.float != Float::None
+            || ch.style.opacity < 0.999
+            || !matches!(ch.style.left, Length::Px(_))
+            || !matches!(ch.style.top, Length::Px(_))
+            || !ch.style.right.is_auto()
+            || !ch.style.bottom.is_auto()
+            || !matches!(ch.style.width, Length::Px(_))
+            || !matches!(ch.style.height, Length::Px(_))
+            || ch.style.aspect_ratio.is_some()
+        {
+            return None;
+        }
+        if doc.children(*dom).iter().any(|c| doc.is_element(*c)) {
+            return None;
+        }
+    }
+    let old_px = match old.width {
+        Length::Px(v) => v,
+        _ => return None,
+    };
+    let pad = candidate.padding.horizontal();
+    let border = candidate.border.horizontal();
+    let old_content = match old.box_sizing {
+        BoxSizing::ContentBox => old_px,
+        BoxSizing::BorderBox => (old_px - pad - border).max(0.0),
+    };
+    let old_w = old_content + pad + border;
+    if (candidate.rect.w - old_w).abs() > 0.05
+        || (candidate.content.w - old_content).abs() > 0.05
+    {
+        return None;
+    }
+    let new_content = match new_style.box_sizing {
+        BoxSizing::ContentBox => new_px,
+        BoxSizing::BorderBox => (new_px - pad - border).max(0.0),
+    };
+    let new_w = new_content + pad + border;
+    if (new_w - candidate.rect.w).abs() < 0.01 {
+        return None;
+    }
+    let dw = new_content - old_content;
+    let mut b = candidate.shallow_clone();
+    b.style = new_style.clone();
+    b.rect.w = new_w;
+    b.content.w = new_content;
+    b.children = candidate.children.clone();
+    for ch in &mut b.children {
+        if let Some(cb) = ch.abs_cb.as_mut() {
+            cb.w = (cb.w + dw).max(0.0);
+        }
+    }
+    b.scroll_size.w = if (candidate.scroll_size.w - candidate.content.w).abs() < 0.05 {
+        new_content
+    } else {
+        (candidate.scroll_size.w + dw).max(0.0)
+    };
+    if (b.paint_bounds.w - candidate.rect.w).abs() < 0.05 {
+        b.paint_bounds.w = new_w;
+    }
+    Some(b)
+}
+
 /// Narrow incremental relayout for a simple fixed-height block container whose
 /// own style did not change: reuse the mirror boxes of unchanged children,
 /// lay out only dirty/new children, and shift the rest in flow order. This
@@ -4727,6 +5070,7 @@ fn try_patch_block_children(
     candidate_path: &[usize],
     dirty: &[NodeId],
     engine: &mut Engine,
+    plans: &mut Vec<FragmentGroupPlan>,
     old_texts: &[Rc<TextFragment>],
     old_images: &[ImagePlacement],
 ) -> Option<(LayoutBox, u64, Vec<f32>, Vec<(usize, f32)>, Vec<(usize, Rc<ComputedStyle>)>)> {
@@ -4863,48 +5207,194 @@ fn try_patch_block_children(
         // chains instead of one heap Vec per child (400 allocations a patch
         // on a tall scroll container). Order within each child stays ascending.
         let child_count = candidate.children.len();
-        let mut text_head = vec![usize::MAX; child_count];
-        let mut text_tail = vec![usize::MAX; child_count];
-        let mut text_next = vec![usize::MAX; old_texts.len()];
-        for (ti, t) in old_texts.iter().enumerate() {
-            // A text node is never a direct layout child; start its parent
-            // lookup one step higher to save a hash probe per fragment.
-            let idx = t
-                .node
-                .and_then(|n| {
-                    let start = if doc.is_element(n) { n } else { doc.parent(n)? };
-                    direct_child(start)
-                })
-                .or_else(|| t.owner.and_then(direct_child));
-            if let Some(i) = idx {
-                let tail = text_tail[i];
-                if tail == usize::MAX {
-                    text_head[i] = ti;
-                } else {
-                    text_next[tail] = ti;
+        // Resolve a fragment start node to the direct candidate child that
+        // contains it, using only DOM parent links. The full grouping walk
+        // also hashes each climbed node through `old_by_node`; this cheap
+        // check re-validates a cached assignment before reusing it.
+        let resolve_child_node = |start: NodeId| -> Option<NodeId> {
+            let mut n = start;
+            if n == node {
+                return None;
+            }
+            let mut guard = 0;
+            loop {
+                let p = doc.parent(n)?;
+                if p == node {
+                    return Some(n);
                 }
-                text_tail[i] = ti;
-                grouped_fragments += 1;
+                n = p;
+                guard += 1;
+                if guard > 64 {
+                    return None;
+                }
+            }
+        };
+        let resolve_text_child = |t: &TextFragment| -> Option<NodeId> {
+            let from_node = t.node.and_then(|n| {
+                let start = if doc.is_element(n) { n } else { doc.parent(n)? };
+                resolve_child_node(start)
+            });
+            from_node.or_else(|| t.owner.and_then(resolve_child_node))
+        };
+        let child_epoch = doc.child_epoch();
+        let mut key_hash: u64 = 1469598103934665603;
+        let mut mix = |v: u32| {
+            key_hash ^= v as u64;
+            key_hash = key_hash.wrapping_mul(1099511628211);
+        };
+        mix(node.0);
+        mix(child_count as u32);
+        for c in &candidate.children {
+            mix(c.node.map_or(u32::MAX, |n| n.0));
+        }
+        mix(old_texts.len() as u32);
+        for t in old_texts {
+            mix(t.node.map_or(u32::MAX, |n| n.0));
+            mix(t.owner.map_or(u32::MAX, |n| n.0));
+        }
+        mix(old_images.len() as u32);
+        for im in old_images {
+            mix(im.node.0);
+        }
+        let mut hit_idx: Option<usize> = None;
+        for (pi, plan) in plans.iter().enumerate() {
+            if plan.key_hash != key_hash
+                || plan.candidate != Some(node)
+                || plan.child_nodes.len() != child_count
+                || !plan
+                    .child_nodes
+                    .iter()
+                    .zip(candidate.children.iter())
+                    .all(|(n, c)| c.node == Some(*n))
+                || plan.text_keys.len() != old_texts.len()
+                || !plan
+                    .text_keys
+                    .iter()
+                    .zip(old_texts.iter())
+                    .all(|(k, t)| *k == (t.node, t.owner))
+                || plan.image_nodes.len() != old_images.len()
+                || !plan
+                    .image_nodes
+                    .iter()
+                    .zip(old_images.iter())
+                    .all(|(n, im)| *n == im.node)
+            {
+                continue;
+            }
+            let mut valid = true;
+            if plan.child_epoch != child_epoch {
+                for (ti, t) in old_texts.iter().enumerate() {
+                    let cached = plan.text_child[ti];
+                    let same = match resolve_text_child(t) {
+                        Some(cn) => {
+                            cached != u32::MAX
+                                && plan.child_nodes.get(cached as usize) == Some(&cn)
+                        }
+                        None => cached == u32::MAX,
+                    };
+                    if !same {
+                        valid = false;
+                        break;
+                    }
+                }
+                if valid {
+                    for (ii, im) in old_images.iter().enumerate() {
+                        let cached = plan.image_child[ii];
+                        let same = match resolve_child_node(im.node) {
+                            Some(cn) => {
+                                cached != u32::MAX
+                                    && plan.child_nodes.get(cached as usize) == Some(&cn)
+                            }
+                            None => cached == u32::MAX,
+                        };
+                        if !same {
+                            valid = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if valid {
+                hit_idx = Some(pi);
+                break;
             }
         }
-        let mut image_head = vec![usize::MAX; child_count];
-        let mut image_tail = vec![usize::MAX; child_count];
-        let mut image_next = Vec::new();
-        if !old_images.is_empty() {
-            image_next = vec![usize::MAX; old_images.len()];
-            for (ii, im) in old_images.iter().enumerate() {
-                if let Some(i) = direct_child(im.node) {
-                    let tail = image_tail[i];
+        let (text_head, text_next, image_head, image_next) = if let Some(pi) = hit_idx {
+            plans[pi].child_epoch = child_epoch;
+            PATCH_GROUP_SKIPS.with(|c| c.set(c.get() + 1));
+            (
+                plans[pi].text_head.clone(),
+                plans[pi].text_next.clone(),
+                plans[pi].image_head.clone(),
+                plans[pi].image_next.clone(),
+            )
+        } else {
+            let mut text_head = vec![usize::MAX; child_count];
+            let mut text_tail = vec![usize::MAX; child_count];
+            let mut text_next = vec![usize::MAX; old_texts.len()];
+            let mut text_child = vec![u32::MAX; old_texts.len()];
+            for (ti, t) in old_texts.iter().enumerate() {
+                // A text node is never a direct layout child; start its parent
+                // lookup one step higher to save a hash probe per fragment.
+                let idx = t
+                    .node
+                    .and_then(|n| {
+                        let start = if doc.is_element(n) { n } else { doc.parent(n)? };
+                        direct_child(start)
+                    })
+                    .or_else(|| t.owner.and_then(direct_child));
+                if let Some(i) = idx {
+                    let tail = text_tail[i];
                     if tail == usize::MAX {
-                        image_head[i] = ii;
+                        text_head[i] = ti;
                     } else {
-                        image_next[tail] = ii;
+                        text_next[tail] = ti;
                     }
-                    image_tail[i] = ii;
+                    text_tail[i] = ti;
+                    text_child[ti] = i as u32;
                     grouped_fragments += 1;
                 }
             }
-        }
+            let mut image_head = vec![usize::MAX; child_count];
+            let mut image_tail = vec![usize::MAX; child_count];
+            let mut image_next = Vec::new();
+            let mut image_child = vec![u32::MAX; old_images.len()];
+            if !old_images.is_empty() {
+                image_next = vec![usize::MAX; old_images.len()];
+                for (ii, im) in old_images.iter().enumerate() {
+                    if let Some(i) = direct_child(im.node) {
+                        let tail = image_tail[i];
+                        if tail == usize::MAX {
+                            image_head[i] = ii;
+                        } else {
+                            image_next[tail] = ii;
+                        }
+                        image_tail[i] = ii;
+                        image_child[ii] = i as u32;
+                        grouped_fragments += 1;
+                    }
+                }
+            }
+            plans.insert(
+                0,
+                FragmentGroupPlan {
+                    candidate: Some(node),
+                    child_epoch,
+                    key_hash,
+                    child_nodes: candidate.children.iter().map(|c| c.node.unwrap()).collect(),
+                    text_keys: old_texts.iter().map(|t| (t.node, t.owner)).collect(),
+                    image_nodes: old_images.iter().map(|im| im.node).collect(),
+                    text_child,
+                    image_child,
+                    text_head: text_head.clone(),
+                    text_next: text_next.clone(),
+                    image_head: image_head.clone(),
+                    image_next: image_next.clone(),
+                },
+            );
+            plans.truncate(8);
+            (text_head, text_next, image_head, image_next)
+        };
         let mut p_group_ns: u64 = 0;
         if prof {
             p_group_ns = p_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
@@ -5071,7 +5561,10 @@ fn try_patch_block_children(
         // PATCH_GROUP_VECS stays zero: the chain arrays replace the old
         // per-child grouping Vecs (2 per child per patch before r157).
         if prof {
+            PROFILE_FRAGMENT_GROUP_NS.with(|c| c.set(c.get().saturating_add(p_group_ns)));
             let fresh_ns = p_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+            add_layout_sub(0, p_map_ns);
+            add_layout_sub(1, fresh_ns);
             eprintln!(
                 "PROBE_PATCH map_ns={} group_ns={} child_ns={} children={} old_texts={} old_images={} grouped={} comparisons={} fresh_boxes={}",
                 p_map_ns,
@@ -5107,6 +5600,8 @@ fn relayout_subtree_single(
     allow_flex_promotion: bool,
 ) -> bool {
     let _prof = profile_guard("relayout_subtree_single");
+    let prof_sub = profile_on();
+    let prep_t = prof_sub.then(Instant::now);
     // `VEYRA_DEBUG_INCREMENTAL=1` names the guard that declined, so a page
     // that never takes this path says which rule to look at first.
     macro_rules! decline {
@@ -5591,6 +6086,9 @@ fn relayout_subtree_single(
     let mut patched_child_shifts: Option<Vec<f32>> = None;
     let mut patched_text_shifts: Vec<(usize, f32)> = Vec::new();
     let mut patched_style_updates: Option<Vec<(usize, Rc<ComputedStyle>)>> = None;
+    if let Some(t) = prep_t {
+        add_layout_sub(11, t.elapsed().as_nanos() as u64);
+    }
     let mut new_box = if absolute_candidate {
         let Some(new_style) = styles.styles.get(&node) else {
             decline!("the absolute candidate has no style");
@@ -5609,21 +6107,51 @@ fn relayout_subtree_single(
                 .unwrap_or_else(|| Rect::new(0.0, 0.0, viewport.w, viewport.h))
         };
         let mut cursor = old_y - candidate.margin.top;
-        engine.layout_absolute(node, pseudo, new_style, cb, &mut cursor, parent_content, 0)
+        let abs_t = prof_sub.then(Instant::now);
+        let abs_box = engine.layout_absolute(node, pseudo, new_style, cb, &mut cursor, parent_content, 0);
+        if let Some(t) = abs_t {
+            add_layout_sub(13, t.elapsed().as_nanos() as u64);
+        }
+        abs_box
+    } else if let Some(b) = {
+        let sub_t = prof_sub.then(Instant::now);
+        let fixed = if !small_width_patch {
+            try_patch_empty_block_height(doc, styles, candidate, node, dirty)
+        } else {
+            None
+        };
+        if let Some(t) = sub_t {
+            add_layout_sub(2, t.elapsed().as_nanos() as u64);
+        }
+        fixed
+    } {
+        collect_subtree_texts(&tree, &old_nodes, &mut engine.texts);
+        b
     } else if small_width_patch {
-        let parent_content = width_parent_content.unwrap();
-        engine.layout_element(
-            node,
-            pseudo,
-            old_x,
-            old_y,
-            parent_content.w,
-            parent_cb_height,
-            None,
-            None,
-            kind,
-            0,
-        )
+        let sub_t = prof_sub.then(Instant::now);
+        let abs_b = try_patch_absolute_children_width(doc, styles, candidate, node, dirty);
+        if let Some(t) = sub_t {
+            add_layout_sub(3, t.elapsed().as_nanos() as u64);
+        }
+        if let Some(b) = abs_b {
+            collect_subtree_texts(&tree, &old_nodes, &mut engine.texts);
+            b
+        } else {
+            PATCH_FALLBACK_RELAYOUTS.with(|c| c.set(c.get() + 1));
+            let parent_content = width_parent_content.unwrap();
+            engine.layout_element(
+                node,
+                pseudo,
+                old_x,
+                old_y,
+                parent_content.w,
+                parent_cb_height,
+                None,
+                None,
+                kind,
+                0,
+            )
+        }
     } else if let Some((patched, fresh, shifts, text_shifts, style_updates)) =
         try_patch_block_children(
             doc,
@@ -5632,6 +6160,7 @@ fn relayout_subtree_single(
             &candidate_path,
             dirty,
             &mut engine,
+            &mut tree.fragment_group_plans,
             &tree.texts,
             &tree.images,
         )
@@ -5642,6 +6171,7 @@ fn relayout_subtree_single(
         patched_style_updates = Some(style_updates);
         patched
     } else {
+        PATCH_FALLBACK_RELAYOUTS.with(|c| c.set(c.get() + 1));
         let mut b = engine.layout_element(
             node,
             pseudo,
@@ -5661,6 +6191,7 @@ fn relayout_subtree_single(
         b
     };
     let boxes_built = patched_boxes.unwrap_or_else(|| count_layout_boxes(&new_box));
+    let analysis_t = prof_sub.then(Instant::now);
     let mut hidden_added = Vec::new();
     if track_paint {
         collect_hidden_box_nodes(&new_box, inherited_clip, &mut hidden_added);
@@ -6046,7 +6577,10 @@ fn relayout_subtree_single(
         && shifted.is_empty()
         && shift_nodes.is_empty()
         && !tree.last_maps_dirty;
-    let prof_post = profile_on();
+    if let Some(t) = analysis_t {
+        add_layout_sub(12, t.elapsed().as_nanos() as u64);
+    }
+    let prof_post = prof_sub;
     let mut post_t = prof_post.then(Instant::now);
     let mut post_boxes_ns: u64 = 0;
     let mut post_text_ns: u64 = 0;
@@ -6188,15 +6722,23 @@ fn relayout_subtree_single(
     let inserted_texts = engine.texts.len();
     tree.texts.splice(first_text..first_text, engine.texts);
     // Text fragments of the boxes that rode down with the growth move too.
-    for t in tree.texts.iter_mut() {
-        let moves = t.node.is_some_and(|n| shift_nodes.contains(&n))
-            || t.owner.is_some_and(|n| shift_nodes.contains(&n));
-        let stays = t.node.is_some_and(|n| stay_nodes.contains(&n))
-            || t.owner.is_some_and(|n| stay_nodes.contains(&n));
-        if moves && !stays {
-            let t = make_text_mut(t);
-            t.rect.y += delta;
-            t.baseline += delta;
+    // With no moved nodes or no delta there is nothing to shift, so skip the
+    // full fragment scan.
+    if delta.abs() < 1e-9 || shift_nodes.is_empty() {
+        PATCH_TEXT_SHIFT_SKIPPED.with(|c| c.set(c.get() + 1));
+        PATCH_TEXT_SHIFT_FRAGMENTS.with(|c| c.set(c.get() + tree.texts.len() as u64));
+    } else {
+        PATCH_TEXT_SHIFT_SCANS.with(|c| c.set(c.get() + 1));
+        for t in tree.texts.iter_mut() {
+            let moves = t.node.is_some_and(|n| shift_nodes.contains(&n))
+                || t.owner.is_some_and(|n| shift_nodes.contains(&n));
+            let stays = t.node.is_some_and(|n| stay_nodes.contains(&n))
+                || t.owner.is_some_and(|n| stay_nodes.contains(&n));
+            if moves && !stays {
+                let t = make_text_mut(t);
+                t.rect.y += delta;
+                t.baseline += delta;
+            }
         }
     }
     PATCH_TEXT_SCANNED.with(|c| c.set(c.get() + text_scanned));
@@ -6251,7 +6793,12 @@ fn relayout_subtree_single(
     let mut incremental_ok = false;
     let mut map_path = 0u8;
     if try_incremental_maps {
-        if finish_tree_text_incremental(tree, &candidate_path, &old_nodes, &new_nodes) {
+        let inc_t = prof_sub.then(Instant::now);
+        let inc_ok = finish_tree_text_incremental(tree, &candidate_path, &old_nodes, &new_nodes);
+        if let Some(t) = inc_t {
+            add_layout_sub(7, t.elapsed().as_nanos() as u64);
+        }
+        if inc_ok {
             PATCH_INCREMENTAL_FINISHES.with(|c| c.set(c.get() + 1));
             map_path = 1;
             incremental_ok = true;
@@ -6265,6 +6812,9 @@ fn relayout_subtree_single(
         }
     }
     if prof_post {
+        add_layout_sub(8, post_boxes_ns);
+        add_layout_sub(9, post_text_ns);
+        add_layout_sub(10, post_image_ns);
         let map_ns = post_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
         eprintln!(
             "PROBE_POST swap_ns={} text_ns={} image_ns={} map_ns={} map_path={} old_nodes={} new_nodes={} texts_scanned={} texts_inserted={}",

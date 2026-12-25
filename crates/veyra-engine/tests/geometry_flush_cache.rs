@@ -1191,3 +1191,43 @@ fn r156_reinsertion_and_repeated_style_writes_keep_transforms_current() {
     assert_eq!(measured, "[5400,-1171028155]");
     assert!(page.take_errors().is_empty());
 }
+
+#[test]
+fn r159_fixed_height_row_and_absolute_child_width_use_fast_patch() {
+    let fixture = concat!(
+        "file://",
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/geometry_reads_bench.html"
+    );
+    veyra_layout::layout::reset_mirror_copy_counters();
+    let mut page = Page::load(
+        fixture,
+        LoadOptions {
+            viewport: veyra_common::Size::new(1024.0, 768.0),
+            scripts: true,
+            ..LoadOptions::default()
+        },
+    );
+    let out = eval(
+        &mut page,
+        r#"
+        (() => {
+          const sc = document.getElementById('sc');
+          const row = sc.children[70];
+          const stage = document.getElementById('stage');
+          const target = document.getElementById('target');
+          const before = sc.scrollHeight;
+          row.style.height = '32px';
+          const after = sc.scrollHeight;
+          stage.style.width = '700px';
+          const rb = row.getBoundingClientRect();
+          const sb = stage.getBoundingClientRect();
+          const tb = target.getBoundingClientRect();
+          return JSON.stringify([after - before, rb.height, sb.width, tb.x, tb.width]);
+        })();
+        "#,
+    );
+    assert_eq!(out, "[8,32,700,140,100]");
+    assert_eq!(veyra_layout::layout::patch_fallback_relayout_count(), 0);
+    assert!(page.take_errors().is_empty());
+}

@@ -308,6 +308,9 @@ pub struct DomState {
     pub flush_boxes_laid: u64,
     /// Thread CPU time spent in synchronous geometry flushes.
     pub flush_layout_cpu_ns: u64,
+    pub flush_copy_box_entries: u64,
+    pub flush_copy_metric_entries: u64,
+    pub flush_copy_skipped: u64,
     /// Scrollable size of the document (viewport or the overflow bounds).
     pub content_size: Size,
     pub viewport: Size,
@@ -421,6 +424,23 @@ pub struct DomState {
 }
 
 impl DomState {
+    /// Geometry boxes from the live flush tree. The per-flush copy into
+    /// `self.boxes` is gone; readers use the maintained tree directly and fall
+    /// back to the old map only before the first layout exists.
+    pub(crate) fn layout_boxes(&self) -> &HashMap<NodeId, Rect> {
+        self.flush_tree
+            .as_ref()
+            .map(|(_, tree)| &tree.boxes)
+            .unwrap_or(&self.boxes)
+    }
+
+    pub(crate) fn layout_metrics(&self) -> &HashMap<NodeId, veyra_layout::ElementMetrics> {
+        self.flush_tree
+            .as_ref()
+            .map(|(_, tree)| &tree.metrics)
+            .unwrap_or(&self.metrics)
+    }
+
     pub fn new(doc: Document, viewport: Size) -> DomState {
         let base = doc.base_url.clone();
         let mut styles = StyleEngine::new();
@@ -517,6 +537,9 @@ impl DomState {
             quick_cleared_geom_epoch: 0,
             flush_boxes_laid: 0,
             flush_layout_cpu_ns: 0,
+            flush_copy_box_entries: 0,
+            flush_copy_metric_entries: 0,
+            flush_copy_skipped: 0,
             content_size: Size::ZERO,
             viewport,
             dpr: 1.0,

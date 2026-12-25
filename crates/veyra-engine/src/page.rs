@@ -2364,6 +2364,7 @@ impl Drop for Page {
             s.boxes.clear();
             s.text_owner_sigs.clear();
             s.metrics.clear();
+            s.flush_tree = None;
             s.shadow_modes.clear();
             s.interface_protos.clear();
             s.element_protos.clear();
@@ -2415,9 +2416,9 @@ pub(crate) fn update_timeline_env_from_state(
         let mut nodes: HashMap<veyra_dom::NodeId, veyra_css::cascade::TimelineNode> =
             HashMap::new();
         for (order, n) in s.doc.elements_in_document_order().into_iter().enumerate() {
-            let Some(m) = s.metrics.get(&n) else { continue };
+            let Some(m) = s.layout_metrics().get(&n) else { continue };
             let rect = m.border_box;
-            if rect.w <= 0.0 && rect.h <= 0.0 && s.boxes.get(&n).is_none() {
+            if rect.w <= 0.0 && rect.h <= 0.0 && s.layout_boxes().get(&n).is_none() {
                 continue;
             }
             let pad = rect.inset(&m.border);
@@ -3137,6 +3138,16 @@ impl Page {
                 fixed_borrows += 1;
                 self.state.borrow_mut()
             }};
+        }
+        // The flush tree is the live geometry source between paints. Move its
+        // maps into the paint-side cache here, once per rebuild, instead of
+        // copying every box and metric out after each patch flush.
+        {
+            let mut s = state_mut!();
+            if let Some((_, tree)) = s.flush_tree.take() {
+                s.boxes = tree.boxes;
+                s.metrics = tree.metrics;
+            }
         }
         // What the last painted frame covered, so the new layout can be
         // compared box by box and only the moved ones repainted. Keeping the
@@ -4556,9 +4567,12 @@ impl Page {
         let flush_cpu_t0 = thread_cpu_ns();
         let mut flush_style = std::time::Duration::ZERO;
         let prof = veyra_layout::layout::profile_on();
+        if prof {
+            veyra_layout::layout::reset_profile_fragment_group_ns();
+        }
         let mut prof_style_ns: u64 = 0;
         let mut prof_layout_ns: u64 = 0;
-        let mut prof_copy_ns: u64 = 0;
+        let mut prof_full_document_ns: u64 = 0;
         {
             let mut s = state.borrow_mut();
             if s.styles_seq != s.mutation_seq {
@@ -4686,14 +4700,19 @@ impl Page {
             }
             None => {
                 let s = state.borrow();
-                layout_document_at(
+                let doc_t = prof.then(std::time::Instant::now);
+                let tree = layout_document_at(
                     &s.doc,
                     &s.styles,
                     &*fonts,
                     &EngineImages(&s.images),
                     viewport,
                     s.scroll,
-                )
+                );
+                if let Some(t) = doc_t {
+                    prof_full_document_ns = t.elapsed().as_nanos() as u64;
+                }
+                tree
             }
         };
         if !used_incremental {
@@ -4733,26 +4752,20 @@ impl Page {
         let mut copy_boxes_ns: u64 = 0;
         let mut copy_metrics_ns: u64 = 0;
         let mut copy_text_ns: u64 = 0;
+        let mut copyback_ns: u64 = 0;
         let mut s = state.borrow_mut();
-        let mut boxes = std::mem::take(&mut s.boxes);
-        boxes.clear();
-        boxes.extend(tree.boxes.iter().map(|(k, v)| (*k, *v)));
-        s.boxes = boxes;
+        // The flush tree is already the live geometry tree. DOM readers use
+        // its boxes and metrics directly, so the old per-flush copy into
+        // `s.boxes`/`s.metrics` is skipped here; rebuild moves the maps out
+        // once when it needs the paint-side comparison views.
+        s.flush_copy_skipped += 1;
         if prof {
-            copy_boxes_ns = copy_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+            copyback_ns = copy_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
             copy_t = Some(std::time::Instant::now());
         }
         // Only rebuild advances the text signatures. The next paint must
         // compare against the previous frame, even after several DOM reads.
         s.svg_boxes.clear();
-        let mut metrics = std::mem::take(&mut s.metrics);
-        metrics.clear();
-        metrics.extend(tree.metrics.iter().map(|(k, v)| (*k, v.clone())));
-        s.metrics = metrics;
-        if prof {
-            copy_metrics_ns = copy_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
-            copy_t = Some(std::time::Instant::now());
-        }
         s.grid_tracks = tree
             .grid_tracks
             .iter()
@@ -4785,22 +4798,69 @@ impl Page {
         s.flush_style_ns += flush_style.as_nanos() as u64;
         s.flush_layout_only_ns += flush_layout_time.as_nanos() as u64;
         let flush_total_ns = flush_t0.elapsed().as_nanos() as u64;
-        if let Some(t) = prof_copy_started { prof_copy_ns = t.elapsed().as_nanos() as u64; }
         if prof {
+            let fragment_group_ns =
+                veyra_layout::layout::profile_fragment_group_ns().min(prof_layout_ns);
+            let layout_ns = prof_layout_ns.saturating_sub(fragment_group_ns);
+            let paint_prep_ns = copy_text_ns;
             let other_ns = flush_total_ns
                 .saturating_sub(prof_style_ns)
-                .saturating_sub(prof_layout_ns)
-                .saturating_sub(prof_copy_ns);
+                .saturating_sub(layout_ns)
+                .saturating_sub(fragment_group_ns)
+                .saturating_sub(copyback_ns)
+                .saturating_sub(paint_prep_ns);
+            let share = |ns: u64| {
+                if flush_total_ns > 0 {
+                    ns as f64 / flush_total_ns as f64
+                } else {
+                    0.0
+                }
+            };
+            let layout_subs = veyra_layout::layout::profile_layout_subphases();
+            let layout_full_doc_ns = prof_full_document_ns.min(layout_ns);
+            let layout_sub_sum = layout_full_doc_ns
+                .saturating_add(layout_subs.iter().copied().fold(0u64, u64::saturating_add));
+            let layout_other_ns = layout_ns.saturating_sub(layout_sub_sum);
             eprintln!(
-                "PROF_FLUSH total_ns={} style_ns={} layout_ns={} copy_ns={} other_ns={} dirty_roots={} incremental={} full={}",
+                "PROF_FLUSH total_ns={} style_ns={} layout_ns={} fragment_group_ns={} copyback_ns={} paint_prep_ns={} other_ns={} dirty_roots={} incremental={} full={} style_ms={:.3} style_share={:.4} layout_ms={:.3} layout_share={:.4} fragment_group_ms={:.3} fragment_group_share={:.4} copyback_ms={:.3} copyback_share={:.4} paint_prep_ms={:.3} paint_prep_share={:.4} other_ms={:.3} other_share={:.4} layout_map_ns={} layout_children_ns={} layout_fixed_h_ns={} layout_abs_w_ns={} layout_table_ns={} layout_transform_ns={} layout_finish_full_ns={} layout_finish_incr_ns={} layout_post_swap_ns={} layout_post_text_ns={} layout_post_image_ns={} layout_prepare_ns={} layout_analysis_ns={} layout_absolute_ns={} layout_full_doc_ns={} layout_other_ns={}",
                 flush_total_ns,
                 prof_style_ns,
-                prof_layout_ns,
-                prof_copy_ns,
+                layout_ns,
+                fragment_group_ns,
+                copyback_ns,
+                paint_prep_ns,
                 other_ns,
                 dirty.len(),
                 if used_incremental { 1 } else { 0 },
-                if used_incremental { 0 } else { 1 }
+                if used_incremental { 0 } else { 1 },
+                prof_style_ns as f64 / 1e6,
+                share(prof_style_ns),
+                layout_ns as f64 / 1e6,
+                share(layout_ns),
+                fragment_group_ns as f64 / 1e6,
+                share(fragment_group_ns),
+                copyback_ns as f64 / 1e6,
+                share(copyback_ns),
+                paint_prep_ns as f64 / 1e6,
+                share(paint_prep_ns),
+                other_ns as f64 / 1e6,
+                share(other_ns),
+                layout_subs[0],
+                layout_subs[1],
+                layout_subs[2],
+                layout_subs[3],
+                layout_subs[4],
+                layout_subs[5],
+                layout_subs[6],
+                layout_subs[7],
+                layout_subs[8],
+                layout_subs[9],
+                layout_subs[10],
+                layout_subs[11],
+                layout_subs[12],
+                layout_subs[13],
+                layout_full_doc_ns,
+                layout_other_ns
             );
         }
         drop(s);
@@ -4832,7 +4892,7 @@ impl Page {
                 }
             }
             let cur = svg_root?;
-            let root_rect = *s.boxes.get(&cur)?;
+            let root_rect = *s.layout_boxes().get(&cur)?;
             if root_rect.w <= 0.0 || root_rect.h <= 0.0 {
                 return None;
             }
@@ -7060,7 +7120,7 @@ impl Page {
                         _ => false,
                     }
                 })
-                .filter(|n| s.boxes.get(n).map(|r| r.w > 0.0 || r.h > 0.0).unwrap_or(false))
+                .filter(|n| s.layout_boxes().get(n).map(|r| r.w > 0.0 || r.h > 0.0).unwrap_or(false))
                 .collect();
             (list, s.focused)
         };
@@ -7083,7 +7143,7 @@ impl Page {
         let _ = self.dispatch_simple(next, "focus");
         let _ = self.dispatch_simple(next, "focusin");
         // Bring it into view.
-        let rect = self.state.borrow().boxes.get(&next).copied();
+        let rect = self.state.borrow().layout_boxes().get(&next).copied();
         if let Some(r) = rect {
             let sc = self.scroll();
             if r.y < sc.y || r.bottom() > sc.y + self.viewport.h {
