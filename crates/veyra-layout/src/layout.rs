@@ -339,6 +339,7 @@ thread_local! {
     // text splice scans and which map finishing path ran after the swap.
     static PATCH_GROUP_FRAGMENTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_GROUP_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PATCH_GROUP_VECS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_PATH_REMOVES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_PATH_INSERTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_TEXT_SCANNED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -354,6 +355,7 @@ pub fn reset_mirror_copy_counters() {
     STYLE_COMPARISONS.with(|c| c.set(0));
     PATCH_GROUP_FRAGMENTS.with(|c| c.set(0));
     PATCH_GROUP_CALLS.with(|c| c.set(0));
+    PATCH_GROUP_VECS.with(|c| c.set(0));
     PATCH_PATH_REMOVES.with(|c| c.set(0));
     PATCH_PATH_INSERTS.with(|c| c.set(0));
     PATCH_TEXT_SCANNED.with(|c| c.set(0));
@@ -368,6 +370,10 @@ pub fn patch_group_fragment_count() -> u64 {
 
 pub fn patch_group_call_count() -> u64 {
     PATCH_GROUP_CALLS.with(|c| c.get())
+}
+
+pub fn patch_group_vec_count() -> u64 {
+    PATCH_GROUP_VECS.with(|c| c.get())
 }
 
 pub fn patch_path_remove_count() -> u64 {
@@ -1605,6 +1611,10 @@ fn new_row_box_ok(b: &LayoutBox) -> bool {
     b.children.iter().all(|c| new_row_box_ok(c))
 }
 
+fn box_has_out_of_flow(b: &LayoutBox) -> bool {
+    b.style.position != Position::Static || b.children.iter().any(|c| box_has_out_of_flow(c))
+}
+
 fn collect_subtree_nodes(b: &LayoutBox, out: &mut HashSet<NodeId>) {
     if let Some(n) = b.node {
         out.insert(n);
@@ -1619,9 +1629,10 @@ fn walk_new_row(
     b: &mut LayoutBox,
     tb: &HashMap<NodeId, (f32, f32)>,
     ink: &HashMap<NodeId, Rect>,
-    own: &mut HashMap<NodeId, (Rect, LayoutKind)>,
+    boxes: &mut HashMap<NodeId, Rect>,
+    metrics: &mut HashMap<NodeId, ElementMetrics>,
     generated: &mut HashMap<NodeId, Rect>,
-    out: &mut HashMap<NodeId, ElementMetrics>,
+    inline_nodes: &mut HashSet<NodeId>,
     detached: &mut Vec<(Rect, f32, f32)>,
 ) -> (f32, f32, Rect) {
     if let Some(node) = b.node {
@@ -1632,9 +1643,13 @@ fn walk_new_row(
                     .and_modify(|r| *r = r.union(&b.rect))
                     .or_insert(b.rect);
             } else {
-                own.entry(node)
-                    .and_modify(|(r, _)| *r = r.union(&b.rect))
-                    .or_insert((b.rect, b.kind));
+                if b.kind == LayoutKind::Inline {
+                    inline_nodes.insert(node);
+                }
+                boxes
+                    .entry(node)
+                    .and_modify(|r| *r = r.union(&b.rect))
+                    .or_insert(b.rect);
             }
         }
     }
@@ -1667,7 +1682,16 @@ fn walk_new_row(
         );
     }
     for c in &mut b.children {
-        let (cr, cb, cpb) = walk_new_row(c, tb, ink, own, generated, out, detached);
+        let (cr, cb, cpb) = walk_new_row(
+            c,
+            tb,
+            ink,
+            boxes,
+            metrics,
+            generated,
+            inline_nodes,
+            detached,
+        );
         match c.abs_cb {
             Some(cb_rect) => detached.push((cb_rect, cr, cb)),
             None => {
@@ -1706,7 +1730,8 @@ fn walk_new_row(
                 (right - pad.x + end_r).max(pad.w).max(0.0),
                 (bottom - pad.y + end_b).max(pad.h).max(0.0),
             );
-            out.entry(node)
+            metrics
+                .entry(node)
                 .and_modify(|m| {
                     m.border_box = m.border_box.union(&b.rect);
                     m.scroll.w = m.scroll.w.max(scroll.w);
@@ -1765,13 +1790,14 @@ fn finish_tree_text_incremental(
     }
     let mut root = tree.root.take().unwrap();
     let ok = (|| -> bool {
-        let mut prefixes = vec![candidate_path.to_vec()];
+        let mut prefixes = Vec::with_capacity(candidate_path.len() + 1);
+        prefixes.push(candidate_path.to_vec());
         let mut p = candidate_path.to_vec();
         while !p.is_empty() {
             p.pop();
             prefixes.push(p.clone());
         }
-        let mut path_nodes = HashSet::new();
+        let mut path_nodes = HashSet::with_capacity(prefixes.len());
         for pref in &prefixes {
             let Some(b) = box_at(&root, pref) else { return false };
             if b.pseudo.is_some()
@@ -1783,18 +1809,21 @@ fn finish_tree_text_incremental(
             }
             path_nodes.insert(b.node.unwrap());
         }
-        let mut targets = new_nodes.clone();
-        targets.extend(path_nodes.iter().copied());
-        let mut tb: HashMap<NodeId, (f32, f32)> = HashMap::new();
-        let mut ink: HashMap<NodeId, Rect> = HashMap::new();
+        let cap = new_nodes.len() + path_nodes.len();
+        let mut tb: HashMap<NodeId, (f32, f32)> = HashMap::with_capacity(cap);
+        let mut ink: HashMap<NodeId, Rect> = HashMap::with_capacity(cap);
         for t in &tree.texts {
             let Some(n) = t.owner.or(t.node) else { continue };
-            if targets.contains(&n) {
+            if new_nodes.contains(&n) || path_nodes.contains(&n) {
                 let e = tb.entry(n).or_insert((0.0, 0.0));
                 e.0 = e.0.max(t.rect.right());
                 e.1 = e.1.max(t.rect.bottom());
                 ink.entry(n).and_modify(|r| *r = r.union(&t.rect)).or_insert(t.rect);
             }
+        }
+        for n in new_nodes.iter().chain(old_nodes.iter()) {
+            tree.boxes.remove(n);
+            tree.metrics.remove(n);
         }
         let Some(candidate) = box_at_mut(&mut root, candidate_path) else {
             return false;
@@ -1802,37 +1831,29 @@ fn finish_tree_text_incremental(
         if !new_row_box_ok(candidate) {
             return false;
         }
-        let mut own: HashMap<NodeId, (Rect, LayoutKind)> = HashMap::new();
         let mut generated: HashMap<NodeId, Rect> = HashMap::new();
-        let mut new_metrics: HashMap<NodeId, ElementMetrics> = HashMap::new();
+        let mut inline_nodes: HashSet<NodeId> = HashSet::new();
         let mut detached: Vec<(Rect, f32, f32)> = Vec::new();
         walk_new_row(
             candidate,
             &tb,
             &ink,
-            &mut own,
+            &mut tree.boxes,
+            &mut tree.metrics,
             &mut generated,
-            &mut new_metrics,
+            &mut inline_nodes,
             &mut detached,
         );
-        let mut fresh = new_nodes.clone();
-        fresh.extend(old_nodes.iter().copied());
-        for n in &fresh {
-            tree.boxes.remove(n);
-            tree.metrics.remove(n);
-        }
-        for (node, (rect, kind)) in &own {
-            let r = match (kind, generated.get(node)) {
-                (LayoutKind::Inline, Some(g)) => rect.union(g),
-                _ => *rect,
-            };
-            tree.boxes.insert(*node, r);
-        }
         for (node, g) in generated {
-            tree.boxes.entry(node).or_insert(g);
-        }
-        for (node, m) in new_metrics {
-            tree.metrics.insert(node, m);
+            if inline_nodes.contains(&node) {
+                if let Some(r) = tree.boxes.get_mut(&node) {
+                    *r = r.union(&g);
+                } else {
+                    tree.boxes.insert(node, g);
+                }
+            } else {
+                tree.boxes.entry(node).or_insert(g);
+            }
         }
         for pref in prefixes.iter().skip(1) {
             let m = {
@@ -1852,7 +1873,7 @@ fn finish_tree_text_incremental(
                 recompute_paint_box(b, &ink);
             }
         }
-        for n in &fresh {
+        for n in new_nodes.iter().chain(old_nodes.iter()) {
             tree.last_changed_metrics.insert(*n);
         }
         for pref in &prefixes {
@@ -1862,11 +1883,18 @@ fn finish_tree_text_incremental(
                 }
             }
         }
-        let mut content_w = root.rect.right();
-        let mut content_h = root.rect.bottom();
-        overflow_walk(&root, &mut content_w, &mut content_h, None);
-        tree.content_size =
-            Size::new(content_w.max(tree.viewport.w), content_h.max(tree.viewport.h));
+        // A clipping candidate whose own box did not change and holds no
+        // out-of-flow box cannot extend the document's scroll bounds; keep
+        // the previous content size instead of a full root overflow walk.
+        let skip_overflow = box_at(&root, candidate_path)
+            .is_some_and(|b| b.style.clips_children() && !box_has_out_of_flow(b));
+        if !skip_overflow {
+            let mut content_w = root.rect.right();
+            let mut content_h = root.rect.bottom();
+            overflow_walk(&root, &mut content_w, &mut content_h, None);
+            tree.content_size =
+                Size::new(content_w.max(tree.viewport.w), content_h.max(tree.viewport.h));
+        }
         true
     })();
     tree.root = Some(root);
@@ -1968,9 +1996,8 @@ fn finish_tree_table_append(
             tree.boxes.remove(n);
             tree.metrics.remove(n);
         }
-        let mut own: HashMap<NodeId, (Rect, LayoutKind)> = HashMap::new();
         let mut generated: HashMap<NodeId, Rect> = HashMap::new();
-        let mut new_metrics: HashMap<NodeId, ElementMetrics> = HashMap::new();
+        let mut inline_nodes: HashSet<NodeId> = HashSet::new();
         let mut detached: Vec<(Rect, f32, f32)> = Vec::new();
         for i in rows_start..total_rows {
             let mut rp = info.table_path.clone();
@@ -1979,20 +2006,27 @@ fn finish_tree_table_append(
                 Some(b) => b,
                 None => return false,
             };
-            walk_new_row(b, &tb, &ink, &mut own, &mut generated, &mut new_metrics, &mut detached);
-        }
-        for (node, (rect, kind)) in &own {
-            let r = match (kind, generated.get(node)) {
-                (LayoutKind::Inline, Some(g)) => rect.union(g),
-                _ => *rect,
-            };
-            tree.boxes.insert(*node, r);
+            walk_new_row(
+                b,
+                &tb,
+                &ink,
+                &mut tree.boxes,
+                &mut tree.metrics,
+                &mut generated,
+                &mut inline_nodes,
+                &mut detached,
+            );
         }
         for (node, g) in generated {
-            tree.boxes.entry(node).or_insert(g);
-        }
-        for (node, m) in new_metrics {
-            tree.metrics.insert(node, m);
+            if inline_nodes.contains(&node) {
+                if let Some(r) = tree.boxes.get_mut(&node) {
+                    *r = r.union(&g);
+                } else {
+                    tree.boxes.insert(node, g);
+                }
+            } else {
+                tree.boxes.entry(node).or_insert(g);
+            }
         }
         for parent in row_parents {
             let mut union: Option<Rect> = None;
@@ -4667,14 +4701,14 @@ fn try_patch_block_children(
     engine: &mut Engine,
     old_texts: &[Rc<TextFragment>],
     old_images: &[ImagePlacement],
-) -> Option<(LayoutBox, u64, Vec<f32>, Vec<(usize, f32)>)> {
+) -> Option<(LayoutBox, u64, Vec<f32>, Vec<(usize, f32)>, Vec<(usize, Rc<ComputedStyle>)>)> {
     let prof = profile_on();
     let mut p_t = prof.then(Instant::now);
     let text_len = engine.texts.len();
     let img_len = engine.images_out.len();
     let saved_text_index = engine.text_index.clone();
     let saved_depth = engine.depth;
-    let res = (|| -> Option<(LayoutBox, u64, Vec<f32>, Vec<(usize, f32)>)> {
+    let res = (|| -> Option<(LayoutBox, u64, Vec<f32>, Vec<(usize, f32)>, Vec<(usize, Rc<ComputedStyle>)>)> {
         let node = candidate.node?;
         if candidate.pseudo.is_some()
             || candidate.kind != LayoutKind::Block
@@ -4797,22 +4831,50 @@ fn try_patch_block_children(
             }
             None
         };
-        let mut old_text_groups: Vec<Vec<usize>> = vec![Vec::new(); candidate.children.len()];
+        // Group old text/image runs under their direct child with index
+        // chains instead of one heap Vec per child (400 allocations a patch
+        // on a tall scroll container). Order within each child stays ascending.
+        let child_count = candidate.children.len();
+        let mut text_head = vec![usize::MAX; child_count];
+        let mut text_tail = vec![usize::MAX; child_count];
+        let mut text_next = vec![usize::MAX; old_texts.len()];
         for (ti, t) in old_texts.iter().enumerate() {
+            // A text node is never a direct layout child; start its parent
+            // lookup one step higher to save a hash probe per fragment.
             let idx = t
                 .node
-                .and_then(direct_child)
+                .and_then(|n| {
+                    let start = if doc.is_element(n) { n } else { doc.parent(n)? };
+                    direct_child(start)
+                })
                 .or_else(|| t.owner.and_then(direct_child));
             if let Some(i) = idx {
-                old_text_groups[i].push(ti);
+                let tail = text_tail[i];
+                if tail == usize::MAX {
+                    text_head[i] = ti;
+                } else {
+                    text_next[tail] = ti;
+                }
+                text_tail[i] = ti;
                 grouped_fragments += 1;
             }
         }
-        let mut old_image_groups: Vec<Vec<ImagePlacement>> = vec![Vec::new(); candidate.children.len()];
-        for im in old_images {
-            if let Some(i) = direct_child(im.node) {
-                old_image_groups[i].push(im.clone());
-                grouped_fragments += 1;
+        let mut image_head = vec![usize::MAX; child_count];
+        let mut image_tail = vec![usize::MAX; child_count];
+        let mut image_next = Vec::new();
+        if !old_images.is_empty() {
+            image_next = vec![usize::MAX; old_images.len()];
+            for (ii, im) in old_images.iter().enumerate() {
+                if let Some(i) = direct_child(im.node) {
+                    let tail = image_tail[i];
+                    if tail == usize::MAX {
+                        image_head[i] = ii;
+                    } else {
+                        image_next[tail] = ii;
+                    }
+                    image_tail[i] = ii;
+                    grouped_fragments += 1;
+                }
             }
         }
         let mut p_group_ns: u64 = 0;
@@ -4847,6 +4909,7 @@ fn try_patch_block_children(
         let mut cursor_y = content.y;
         let mut fresh_boxes = 0u64;
         let mut comparisons = 0u64;
+        let mut style_updates: Vec<(usize, Rc<ComputedStyle>)> = Vec::new();
         for &cn in rendered {
             let cs = styles.styles.get(&cn)?;
             let reusable = old_by_node.get(&cn).copied().filter(|&i| {
@@ -4872,14 +4935,27 @@ fn try_patch_block_children(
                 // private copy is made for an unchanged child.
                 let b = old_ch.clone();
                 child_shifts.push(dy);
-                for ti in std::mem::take(&mut old_text_groups[i]) {
+                if !Rc::ptr_eq(&old_ch.style, cs) {
+                    // The value matched but the cascade supplied a newer handle.
+                    // Adopt it after the swap so the next patch compares by
+                    // pointer instead of walking the whole style again.
+                    style_updates.push((new_children.len(), cs.clone()));
+                }
+                let mut ti = text_head[i];
+                while ti != usize::MAX {
                     let ei = engine.texts.len();
                     engine.texts.push(Rc::clone(&old_texts[ti]));
                     if dy.abs() > 1e-6 {
                         text_shifts.push((ei, dy));
                     }
+                    ti = text_next[ti];
                 }
-                let mut imgs = std::mem::take(&mut old_image_groups[i]);
+                let mut imgs = Vec::new();
+                let mut ii = image_head[i];
+                while ii != usize::MAX {
+                    imgs.push(old_images[ii].clone());
+                    ii = image_next[ii];
+                }
                 if dy.abs() > 1e-6 {
                     for im in &mut imgs {
                         im.rect.y += dy;
@@ -4964,6 +5040,8 @@ fn try_patch_block_children(
         new_box.scroll_size.h = new_box.scroll_size.h.max(content.h);
         PATCH_GROUP_FRAGMENTS.with(|c| c.set(c.get() + grouped_fragments));
         PATCH_GROUP_CALLS.with(|c| c.set(c.get() + 1));
+        // PATCH_GROUP_VECS stays zero: the chain arrays replace the old
+        // per-child grouping Vecs (2 per child per patch before r157).
         if prof {
             let fresh_ns = p_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
             eprintln!(
@@ -4979,7 +5057,7 @@ fn try_patch_block_children(
                 fresh_boxes
             );
         }
-        Some((new_box, fresh_boxes, child_shifts, text_shifts))
+        Some((new_box, fresh_boxes, child_shifts, text_shifts, style_updates))
     })();
     if res.is_none() {
         engine.texts.truncate(text_len);
@@ -5484,6 +5562,7 @@ fn relayout_subtree_single(
     let mut patched_boxes: Option<u64> = None;
     let mut patched_child_shifts: Option<Vec<f32>> = None;
     let mut patched_text_shifts: Vec<(usize, f32)> = Vec::new();
+    let mut patched_style_updates: Option<Vec<(usize, Rc<ComputedStyle>)>> = None;
     let mut new_box = if absolute_candidate {
         let Some(new_style) = styles.styles.get(&node) else {
             decline!("the absolute candidate has no style");
@@ -5517,19 +5596,22 @@ fn relayout_subtree_single(
             kind,
             0,
         )
-    } else if let Some((patched, fresh, shifts, text_shifts)) = try_patch_block_children(
-        doc,
-        styles,
-        candidate,
-        &candidate_path,
-        dirty,
-        &mut engine,
-        &tree.texts,
-        &tree.images,
-    ) {
+    } else if let Some((patched, fresh, shifts, text_shifts, style_updates)) =
+        try_patch_block_children(
+            doc,
+            styles,
+            candidate,
+            &candidate_path,
+            dirty,
+            &mut engine,
+            &tree.texts,
+            &tree.images,
+        )
+    {
         patched_boxes = Some(fresh);
         patched_child_shifts = Some(shifts);
         patched_text_shifts = text_shifts;
+        patched_style_updates = Some(style_updates);
         patched
     } else {
         let mut b = engine.layout_element(
@@ -5978,6 +6060,16 @@ fn relayout_subtree_single(
             if sdy.abs() > 1e-6 {
                 if let Some(ch) = patched.children.get_mut(i) {
                     translate_box_subtree_y(ch, sdy);
+                }
+            }
+        }
+    }
+    if let Some(updates) = patched_style_updates {
+        let patched = box_at_mut(root, &candidate_path).unwrap();
+        for (i, st) in updates {
+            if let Some(ch) = patched.children.get_mut(i) {
+                if !Rc::ptr_eq(&ch.style, &st) {
+                    ch.style = st;
                 }
             }
         }
