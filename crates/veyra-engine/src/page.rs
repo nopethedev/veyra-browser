@@ -4817,12 +4817,13 @@ impl Page {
                 }
             };
             let layout_subs = veyra_layout::layout::profile_layout_subphases();
+            let ft_subs = veyra_layout::layout::profile_finish_tree_subphases();
             let layout_full_doc_ns = prof_full_document_ns.min(layout_ns);
             let layout_sub_sum = layout_full_doc_ns
                 .saturating_add(layout_subs.iter().copied().fold(0u64, u64::saturating_add));
             let layout_other_ns = layout_ns.saturating_sub(layout_sub_sum);
             eprintln!(
-                "PROF_FLUSH total_ns={} style_ns={} layout_ns={} fragment_group_ns={} copyback_ns={} paint_prep_ns={} other_ns={} dirty_roots={} incremental={} full={} style_ms={:.3} style_share={:.4} layout_ms={:.3} layout_share={:.4} fragment_group_ms={:.3} fragment_group_share={:.4} copyback_ms={:.3} copyback_share={:.4} paint_prep_ms={:.3} paint_prep_share={:.4} other_ms={:.3} other_share={:.4} layout_map_ns={} layout_children_ns={} layout_fixed_h_ns={} layout_abs_w_ns={} layout_table_ns={} layout_transform_ns={} layout_finish_full_ns={} layout_finish_incr_ns={} layout_post_swap_ns={} layout_post_text_ns={} layout_post_image_ns={} layout_prepare_ns={} layout_analysis_ns={} layout_absolute_ns={} layout_full_doc_ns={} layout_other_ns={}",
+                "PROF_FLUSH total_ns={} style_ns={} layout_ns={} fragment_group_ns={} copyback_ns={} paint_prep_ns={} other_ns={} dirty_roots={} incremental={} full={} style_ms={:.3} style_share={:.4} layout_ms={:.3} layout_share={:.4} fragment_group_ms={:.3} fragment_group_share={:.4} copyback_ms={:.3} copyback_share={:.4} paint_prep_ms={:.3} paint_prep_share={:.4} other_ms={:.3} other_share={:.4} layout_map_ns={} layout_children_ns={} layout_fixed_h_ns={} layout_abs_w_ns={} layout_table_ns={} layout_transform_ns={} layout_finish_full_ns={} layout_finish_incr_ns={} layout_post_swap_ns={} layout_post_text_ns={} layout_post_image_ns={} layout_prepare_ns={} layout_analysis_ns={} layout_absolute_ns={} layout_rejected_ns={} layout_profiler_output_ns={} layout_dispatch_ns={} layout_tail_ns={} ft_full_text_ink_ns={} ft_full_walk_ns={} ft_full_boxes_ns={} ft_inc_path_ns={} ft_inc_text_ink_ns={} ft_inc_remove_ns={} ft_inc_walk_ns={} ft_inc_gen_ns={} ft_inc_metrics_ns={} ft_inc_paint_ns={} ft_inc_marks_ns={} ft_inc_overflow_ns={} ft_inc_prelude_ns={} ft_inc_tail_ns={} layout_full_doc_ns={} layout_other_ns={}",
                 flush_total_ns,
                 prof_style_ns,
                 layout_ns,
@@ -4859,6 +4860,24 @@ impl Page {
                 layout_subs[11],
                 layout_subs[12],
                 layout_subs[13],
+                layout_subs[14],
+                layout_subs[15],
+                layout_subs[16],
+                layout_subs[17],
+                ft_subs[0],
+                ft_subs[1],
+                ft_subs[2],
+                ft_subs[3],
+                ft_subs[4],
+                ft_subs[5],
+                ft_subs[6],
+                ft_subs[7],
+                ft_subs[8],
+                ft_subs[9],
+                ft_subs[10],
+                ft_subs[11],
+                ft_subs[12],
+                ft_subs[13],
                 layout_full_doc_ns,
                 layout_other_ns
             );

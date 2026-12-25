@@ -350,7 +350,7 @@ thread_local! {
     static PATCH_INCREMENTAL_FINISHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PROFILE_FRAGMENT_GROUP_NS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     // Layout-subphase ns for the current flush. Indices follow LAYOUT_SUB_NAMES.
-    static PROFILE_LAYOUT_SUB_NS: std::cell::Cell<[u64; 14]> = const { std::cell::Cell::new([0; 14]) };
+    static PROFILE_LAYOUT_SUB_NS: std::cell::Cell<[u64; 18]> = const { std::cell::Cell::new([0; 18]) };
     // Nonzero while a caller already accounts for the nested finish_tree time.
     static PROFILE_FINISH_TREE_SUPPRESS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static PATCH_TEXT_SHIFT_SCANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -358,6 +358,20 @@ thread_local! {
     static PATCH_TEXT_SHIFT_FRAGMENTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     // Hash lookups in finish_tree that the merged text/ink pass no longer does.
     static FINISH_TREE_LOOKUPS_SAVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // Hash lookups removed from the incremental and table-append text/ink maps.
+    static FINISH_TREE_TEXT_LOOKUPS_SAVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // finish_tree full-walk own-map entries now written straight to boxes.
+    static FINISH_TREE_OWN_MAP_INSERTS_REMOVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // Incremental finish_tree: duplicate node removals and separate precheck visits removed.
+    static FINISH_TREE_REMOVE_DUP_SKIPPED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static FINISH_TREE_INC_PRECHECK_NODES_REMOVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // Incremental finish_tree changed-mark loop passes folded into existing loops.
+    static FINISH_TREE_CHANGED_MARK_PASSES_REMOVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+
+    // Incremental finish_tree reused nodes that skip remove + reinsert.
+    static FINISH_TREE_REMOVE_REUSED_NODES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // finish_tree full/incremental sub-phase ns for the current flush.
+    static PROFILE_FT_SUB_NS: std::cell::Cell<[u64; 14]> = const { std::cell::Cell::new([0; 14]) };
 }
 
 pub fn reset_mirror_copy_counters() {
@@ -380,6 +394,12 @@ pub fn reset_mirror_copy_counters() {
     PATCH_TEXT_SHIFT_SKIPPED.with(|c| c.set(0));
     PATCH_TEXT_SHIFT_FRAGMENTS.with(|c| c.set(0));
     FINISH_TREE_LOOKUPS_SAVED.with(|c| c.set(0));
+    FINISH_TREE_TEXT_LOOKUPS_SAVED.with(|c| c.set(0));
+    FINISH_TREE_OWN_MAP_INSERTS_REMOVED.with(|c| c.set(0));
+    FINISH_TREE_REMOVE_DUP_SKIPPED.with(|c| c.set(0));
+    FINISH_TREE_INC_PRECHECK_NODES_REMOVED.with(|c| c.set(0));
+    FINISH_TREE_CHANGED_MARK_PASSES_REMOVED.with(|c| c.set(0));
+    FINISH_TREE_REMOVE_REUSED_NODES.with(|c| c.set(0));
 }
 
 pub fn patch_group_fragment_count() -> u64 {
@@ -418,11 +438,36 @@ pub fn finish_tree_lookup_save_count() -> u64 {
     FINISH_TREE_LOOKUPS_SAVED.with(|c| c.get())
 }
 
+pub fn finish_tree_text_lookup_save_count() -> u64 {
+    FINISH_TREE_TEXT_LOOKUPS_SAVED.with(|c| c.get())
+}
+
+pub fn finish_tree_own_map_insert_removed_count() -> u64 {
+    FINISH_TREE_OWN_MAP_INSERTS_REMOVED.with(|c| c.get())
+}
+
+pub fn finish_tree_remove_dup_skipped_count() -> u64 {
+    FINISH_TREE_REMOVE_DUP_SKIPPED.with(|c| c.get())
+}
+
+pub fn finish_tree_inc_precheck_nodes_removed_count() -> u64 {
+    FINISH_TREE_INC_PRECHECK_NODES_REMOVED.with(|c| c.get())
+}
+
+pub fn finish_tree_changed_mark_passes_removed_count() -> u64 {
+    FINISH_TREE_CHANGED_MARK_PASSES_REMOVED.with(|c| c.get())
+}
+
+pub fn finish_tree_remove_reused_nodes_count() -> u64 {
+    FINISH_TREE_REMOVE_REUSED_NODES.with(|c| c.get())
+}
+
 /// Fragment grouping walk time accumulated for the current flush; only
 /// updated while `VEYRA_PROFILE_FLUSH=1` is on.
 pub fn reset_profile_fragment_group_ns() {
     PROFILE_FRAGMENT_GROUP_NS.with(|c| c.set(0));
-    PROFILE_LAYOUT_SUB_NS.with(|c| c.set([0; 14]));
+    PROFILE_LAYOUT_SUB_NS.with(|c| c.set([0; 18]));
+    PROFILE_FT_SUB_NS.with(|c| c.set([0; 14]));
     PROFILE_FINISH_TREE_SUPPRESS.with(|c| c.set(0));
 }
 
@@ -438,8 +483,81 @@ fn add_layout_sub(index: usize, ns: u64) {
     });
 }
 
-pub fn profile_layout_subphases() -> [u64; 14] {
+pub fn profile_layout_subphases() -> [u64; 18] {
     PROFILE_LAYOUT_SUB_NS.with(|c| c.get())
+}
+
+fn profile_finish_sub_on() -> bool {
+    profile_on() && PROFILE_FINISH_TREE_SUPPRESS.with(|c| c.get()) == 0
+}
+
+fn add_ft_sub(index: usize, ns: u64) {
+    if PROFILE_FINISH_TREE_SUPPRESS.with(|c| c.get()) == 0 {
+        PROFILE_FT_SUB_NS.with(|c| {
+            let mut a = c.get();
+            a[index] = a[index].saturating_add(ns);
+            c.set(a);
+        });
+    }
+}
+
+pub fn profile_finish_tree_subphases() -> [u64; 14] {
+    PROFILE_FT_SUB_NS.with(|c| c.get())
+}
+
+struct FtSubGuard {
+    start: Option<Instant>,
+    index: usize,
+}
+
+impl FtSubGuard {
+    fn new(prof: bool, index: usize) -> Self {
+        Self {
+            start: prof.then(Instant::now),
+            index,
+        }
+    }
+}
+
+impl Drop for FtSubGuard {
+    fn drop(&mut self) {
+        if let Some(t) = self.start.take() {
+            add_ft_sub(self.index, t.elapsed().as_nanos() as u64);
+        }
+    }
+}
+
+/// Times one layout sub-phase. `finish` credits the completed target; an early
+/// return credits the rejected-checks target instead, so declined patches are
+/// not left in the residual.
+struct LayoutSubGuard {
+    start: Option<Instant>,
+    target: usize,
+    rejected: usize,
+}
+
+impl LayoutSubGuard {
+    fn new(prof: bool, target: usize, rejected: usize) -> Self {
+        Self {
+            start: prof.then(Instant::now),
+            target,
+            rejected,
+        }
+    }
+
+    fn finish(mut self) {
+        if let Some(t) = self.start.take() {
+            add_layout_sub(self.target, t.elapsed().as_nanos() as u64);
+        }
+    }
+}
+
+impl Drop for LayoutSubGuard {
+    fn drop(&mut self) {
+        if let Some(t) = self.start.take() {
+            add_layout_sub(self.rejected, t.elapsed().as_nanos() as u64);
+        }
+    }
 }
 
 pub fn patch_path_remove_count() -> u64 {
@@ -717,7 +835,9 @@ impl ProfGuard {
 
 impl Drop for ProfGuard {
     fn drop(&mut self) {
+        let out_t = Instant::now();
         eprintln!("PROF {} total_ns={}", self.name, self.start.elapsed().as_nanos());
+        add_layout_sub(15, out_t.elapsed().as_nanos() as u64);
     }
 }
 
@@ -1602,7 +1722,7 @@ fn metrics_return_extent(b: &LayoutBox, m: &ElementMetrics) -> (f32, f32) {
 
 fn box_metrics_recompute(
     b: &LayoutBox,
-    tb: &HashMap<NodeId, (f32, f32)>,
+    text_ink: &HashMap<NodeId, (f32, f32, Rect)>,
     metrics: &HashMap<NodeId, ElementMetrics>,
 ) -> Option<ElementMetrics> {
     if b.pseudo.is_some() || b.kind == LayoutKind::Text {
@@ -1611,7 +1731,7 @@ fn box_metrics_recompute(
     let pad = b.padding_box();
     let mut right = pad.right();
     let mut bottom = pad.bottom();
-    if let Some((tr, tbk)) = b.node.and_then(|n| tb.get(&n)) {
+    if let Some((tr, tbk, _)) = b.node.and_then(|n| text_ink.get(&n)) {
         right = right.max(*tr);
         bottom = bottom.max(*tbk);
     }
@@ -1723,17 +1843,38 @@ fn collect_subtree_nodes(b: &LayoutBox, out: &mut HashSet<NodeId>) {
 #[allow(clippy::too_many_arguments)]
 fn walk_new_row(
     b: &mut LayoutBox,
-    tb: &HashMap<NodeId, (f32, f32)>,
-    ink: &HashMap<NodeId, Rect>,
+    text_ink: &HashMap<NodeId, (f32, f32, Rect)>,
     boxes: &mut HashMap<NodeId, Rect>,
     metrics: &mut HashMap<NodeId, ElementMetrics>,
     generated: &mut HashMap<NodeId, Rect>,
     inline_nodes: &mut HashSet<NodeId>,
     detached: &mut Vec<(Rect, f32, f32)>,
-) -> (f32, f32, Rect) {
+    check_shape: bool,
+    mut changed: Option<&mut HashSet<NodeId>>,
+    mut walked: Option<&mut HashSet<NodeId>>,
+) -> Option<(f32, f32, Rect)> {
+    if check_shape {
+        if b.style.transform.is_some()
+            || matches!(b.style.position, Position::Absolute | Position::Fixed)
+        {
+            return None;
+        }
+        FINISH_TREE_INC_PRECHECK_NODES_REMOVED.with(|c| c.set(c.get() + 1));
+    }
+    let mut overwrite_node = false;
+    let mut first_visit = false;
     if let Some(node) = b.node {
+        if let Some(changed) = changed.as_deref_mut() {
+            changed.insert(node);
+        }
         if b.kind != LayoutKind::Text {
             if b.pseudo.is_some() {
+                if let Some(w) = walked.as_deref_mut() {
+                    if w.insert(node) {
+                        boxes.remove(&node);
+                        metrics.remove(&node);
+                    }
+                }
                 generated
                     .entry(node)
                     .and_modify(|r| *r = r.union(&b.rect))
@@ -1742,23 +1883,43 @@ fn walk_new_row(
                 if b.kind == LayoutKind::Inline {
                     inline_nodes.insert(node);
                 }
-                boxes
-                    .entry(node)
-                    .and_modify(|r| *r = r.union(&b.rect))
-                    .or_insert(b.rect);
+                match walked.as_deref_mut() {
+                    Some(w) => {
+                        overwrite_node = true;
+                        first_visit = w.insert(node);
+                        if first_visit {
+                            boxes.insert(node, b.rect);
+                        } else {
+                            boxes
+                                .entry(node)
+                                .and_modify(|r| *r = r.union(&b.rect))
+                                .or_insert(b.rect);
+                        }
+                    }
+                    None => {
+                        boxes
+                            .entry(node)
+                            .and_modify(|r| *r = r.union(&b.rect))
+                            .or_insert(b.rect);
+                    }
+                }
+            }
+        } else if let Some(w) = walked.as_deref_mut() {
+            if w.insert(node) {
+                boxes.remove(&node);
+                metrics.remove(&node);
             }
         }
     }
     let pad = b.padding_box();
     let mut right = pad.right();
     let mut bottom = pad.bottom();
-    if let Some((tr, tbk)) = b.node.and_then(|n| tb.get(&n)) {
-        right = right.max(*tr);
-        bottom = bottom.max(*tbk);
-    }
     let mut paint_r = b.rect;
     if let Some(n) = b.node {
-        if let Some(t) = ink.get(&n) {
+        FINISH_TREE_TEXT_LOOKUPS_SAVED.with(|c| c.set(c.get() + 1));
+        if let Some((tr, tbk, t)) = text_ink.get(&n) {
+            right = right.max(*tr);
+            bottom = bottom.max(*tbk);
             paint_r = paint_r.union(t);
         }
     }
@@ -1780,14 +1941,16 @@ fn walk_new_row(
     for c in &mut b.children {
         let (cr, cb, cpb) = walk_new_row(
             c,
-            tb,
-            ink,
+            text_ink,
             boxes,
             metrics,
             generated,
             inline_nodes,
             detached,
-        );
+            check_shape,
+            changed.as_deref_mut(),
+            walked.as_deref_mut(),
+        )?;
         match c.abs_cb {
             Some(cb_rect) => detached.push((cb_rect, cr, cb)),
             None => {
@@ -1826,35 +1989,42 @@ fn walk_new_row(
                 (right - pad.x + end_r).max(pad.w).max(0.0),
                 (bottom - pad.y + end_b).max(pad.h).max(0.0),
             );
-            metrics
-                .entry(node)
-                .and_modify(|m| {
-                    m.border_box = m.border_box.union(&b.rect);
-                    m.scroll.w = m.scroll.w.max(scroll.w);
-                    m.scroll.h = m.scroll.h.max(scroll.h);
-                })
-                .or_insert(ElementMetrics { border_box: b.rect, border: b.border, scroll });
+            if overwrite_node && first_visit {
+                metrics.insert(
+                    node,
+                    ElementMetrics { border_box: b.rect, border: b.border, scroll },
+                );
+            } else {
+                metrics
+                    .entry(node)
+                    .and_modify(|m| {
+                        m.border_box = m.border_box.union(&b.rect);
+                        m.scroll.w = m.scroll.w.max(scroll.w);
+                        m.scroll.h = m.scroll.h.max(scroll.h);
+                    })
+                    .or_insert(ElementMetrics { border_box: b.rect, border: b.border, scroll });
+            }
         }
     }
     b.paint_bounds = paint_r;
-    (
+    Some((
         (right + end_r).max(b.rect.right()) + b.margin.right,
         (bottom + end_b).max(b.rect.bottom()) + b.margin.bottom,
         paint_r,
-    )
+    ))
 }
 
-fn recompute_paint_tree(b: &mut LayoutBox, ink: &HashMap<NodeId, Rect>) -> Rect {
+fn recompute_paint_tree(b: &mut LayoutBox, text_ink: &HashMap<NodeId, (f32, f32, Rect)>) -> Rect {
     for c in &mut b.children {
-        recompute_paint_tree(c, ink);
+        recompute_paint_tree(c, text_ink);
     }
-    recompute_paint_box(b, ink)
+    recompute_paint_box(b, text_ink)
 }
 
-fn recompute_paint_box(b: &mut LayoutBox, ink: &HashMap<NodeId, Rect>) -> Rect {
+fn recompute_paint_box(b: &mut LayoutBox, text_ink: &HashMap<NodeId, (f32, f32, Rect)>) -> Rect {
     let mut r = b.rect;
     if let Some(n) = b.node {
-        if let Some(t) = ink.get(&n) {
+        if let Some((_, _, t)) = text_ink.get(&n) {
             r = r.union(t);
         }
     }
@@ -1881,11 +2051,15 @@ fn finish_tree_text_incremental(
     old_nodes: &HashSet<NodeId>,
     new_nodes: &HashSet<NodeId>,
 ) -> bool {
+    let ft_prof = profile_finish_sub_on();
+    let g_prelude = FtSubGuard::new(ft_prof, 12);
     if tree.root.is_none() || tree.last_maps_dirty {
         return false;
     }
     let mut root = tree.root.take().unwrap();
+    drop(g_prelude);
     let ok = (|| -> bool {
+        let g_path = FtSubGuard::new(ft_prof, 3);
         let mut prefixes = Vec::with_capacity(candidate_path.len() + 1);
         prefixes.push(candidate_path.to_vec());
         let mut p = candidate_path.to_vec();
@@ -1905,41 +2079,72 @@ fn finish_tree_text_incremental(
             }
             path_nodes.insert(b.node.unwrap());
         }
+        drop(g_path);
+        let g_text = FtSubGuard::new(ft_prof, 4);
         let cap = new_nodes.len() + path_nodes.len();
-        let mut tb: HashMap<NodeId, (f32, f32)> = HashMap::with_capacity(cap);
-        let mut ink: HashMap<NodeId, Rect> = HashMap::with_capacity(cap);
+        let mut text_ink: HashMap<NodeId, (f32, f32, Rect)> = HashMap::with_capacity(cap);
         for t in &tree.texts {
             let Some(n) = t.owner.or(t.node) else { continue };
             if new_nodes.contains(&n) || path_nodes.contains(&n) {
-                let e = tb.entry(n).or_insert((0.0, 0.0));
+                FINISH_TREE_TEXT_LOOKUPS_SAVED.with(|c| c.set(c.get() + 1));
+                let e = text_ink.entry(n).or_insert((0.0, 0.0, t.rect));
                 e.0 = e.0.max(t.rect.right());
                 e.1 = e.1.max(t.rect.bottom());
-                ink.entry(n).and_modify(|r| *r = r.union(&t.rect)).or_insert(t.rect);
+                e.2 = e.2.union(&t.rect);
             }
         }
-        for n in new_nodes.iter().chain(old_nodes.iter()) {
+        drop(g_text);
+        let g_remove = FtSubGuard::new(ft_prof, 5);
+        let mut dup_skipped = 0u64;
+        let mut reused_nodes = 0u64;
+        for n in old_nodes.iter() {
+            tree.last_changed_metrics.insert(*n);
+            if new_nodes.contains(n) {
+                reused_nodes += 1;
+                continue;
+            }
             tree.boxes.remove(n);
             tree.metrics.remove(n);
         }
+        for n in new_nodes.iter() {
+            if old_nodes.contains(n) {
+                dup_skipped += 1;
+                continue;
+            }
+            tree.boxes.remove(n);
+            tree.metrics.remove(n);
+        }
+        FINISH_TREE_REMOVE_DUP_SKIPPED.with(|c| c.set(c.get() + dup_skipped));
+        FINISH_TREE_REMOVE_REUSED_NODES.with(|c| c.set(c.get() + reused_nodes));
         let Some(candidate) = box_at_mut(&mut root, candidate_path) else {
             return false;
         };
-        if !new_row_box_ok(candidate) {
-            return false;
-        }
         let mut generated: HashMap<NodeId, Rect> = HashMap::new();
         let mut inline_nodes: HashSet<NodeId> = HashSet::new();
         let mut detached: Vec<(Rect, f32, f32)> = Vec::new();
-        walk_new_row(
+        drop(g_remove);
+        let g_walk = FtSubGuard::new(ft_prof, 6);
+        let mut walked_nodes: HashSet<NodeId> = HashSet::with_capacity(new_nodes.len());
+        // The shape check is folded into this walk, so the candidate subtree
+        // is traversed once instead of once for the precheck and once to walk.
+        if walk_new_row(
             candidate,
-            &tb,
-            &ink,
+            &text_ink,
             &mut tree.boxes,
             &mut tree.metrics,
             &mut generated,
             &mut inline_nodes,
             &mut detached,
-        );
+            true,
+            Some(&mut tree.last_changed_metrics),
+            Some(&mut walked_nodes),
+        )
+        .is_none()
+        {
+            return false;
+        }
+        drop(g_walk);
+        let g_gen = FtSubGuard::new(ft_prof, 7);
         for (node, g) in generated {
             if inline_nodes.contains(&node) {
                 if let Some(r) = tree.boxes.get_mut(&node) {
@@ -1951,10 +2156,12 @@ fn finish_tree_text_incremental(
                 tree.boxes.entry(node).or_insert(g);
             }
         }
+        drop(g_gen);
+        let g_metrics = FtSubGuard::new(ft_prof, 8);
         for pref in prefixes.iter().skip(1) {
             let m = {
                 let Some(b) = box_at(&root, pref) else { return false };
-                match box_metrics_recompute(b, &tb, &tree.metrics) {
+                match box_metrics_recompute(b, &text_ink, &tree.metrics) {
                     Some(m) => m,
                     None => return false,
                 }
@@ -1963,22 +2170,18 @@ fn finish_tree_text_incremental(
             let Some(n) = b.node else { return false };
             tree.metrics.insert(n, m);
             tree.boxes.insert(n, b.rect);
+            tree.last_changed_metrics.insert(n);
         }
+        drop(g_metrics);
+        let g_paint = FtSubGuard::new(ft_prof, 9);
         for pref in &prefixes {
             if let Some(b) = box_at_mut(&mut root, pref) {
-                recompute_paint_box(b, &ink);
+                recompute_paint_box(b, &text_ink);
             }
         }
-        for n in new_nodes.iter().chain(old_nodes.iter()) {
-            tree.last_changed_metrics.insert(*n);
-        }
-        for pref in &prefixes {
-            if let Some(b) = box_at(&root, pref) {
-                if let Some(n) = b.node {
-                    tree.last_changed_metrics.insert(n);
-                }
-            }
-        }
+        drop(g_paint);
+        FINISH_TREE_CHANGED_MARK_PASSES_REMOVED.with(|c| c.set(c.get() + 1));
+        let g_overflow = FtSubGuard::new(ft_prof, 11);
         // A clipping candidate whose own box did not change and holds no
         // out-of-flow box cannot extend the document's scroll bounds; keep
         // the previous content size instead of a full root overflow walk.
@@ -1992,13 +2195,16 @@ fn finish_tree_text_incremental(
                 Size::new(content_w.max(tree.viewport.w), content_h.max(tree.viewport.h));
             tree.finish_tree_incremental_overflow_passes += 1;
         }
+        drop(g_overflow);
         true
     })();
+    let g_tail = FtSubGuard::new(ft_prof, 13);
     tree.root = Some(root);
     if !ok {
         return false;
     }
     tree.finish_tree_incremental_calls += 1;
+    drop(g_tail);
     true
 }
 
@@ -2075,15 +2281,15 @@ fn finish_tree_table_append(
                 collect_subtree_nodes(b, &mut targets);
             }
         }
-        let mut tb: HashMap<NodeId, (f32, f32)> = HashMap::new();
-        let mut ink: HashMap<NodeId, Rect> = HashMap::new();
+        let mut text_ink: HashMap<NodeId, (f32, f32, Rect)> = HashMap::new();
         for t in &tree.texts {
             let Some(n) = t.owner.or(t.node) else { continue };
             if targets.contains(&n) {
-                let e = tb.entry(n).or_insert((0.0, 0.0));
+                FINISH_TREE_TEXT_LOOKUPS_SAVED.with(|c| c.set(c.get() + 1));
+                let e = text_ink.entry(n).or_insert((0.0, 0.0, t.rect));
                 e.0 = e.0.max(t.rect.right());
                 e.1 = e.1.max(t.rect.bottom());
-                ink.entry(n).and_modify(|r| *r = r.union(&t.rect)).or_insert(t.rect);
+                e.2 = e.2.union(&t.rect);
             }
         }
         let mut fresh = new_nodes.clone();
@@ -2102,15 +2308,17 @@ fn finish_tree_table_append(
                 Some(b) => b,
                 None => return false,
             };
-            walk_new_row(
+            let _ = walk_new_row(
                 b,
-                &tb,
-                &ink,
+                &text_ink,
                 &mut tree.boxes,
                 &mut tree.metrics,
                 &mut generated,
                 &mut inline_nodes,
                 &mut detached,
+                false,
+                None,
+                None,
             );
         }
         for (node, g) in generated {
@@ -2140,7 +2348,7 @@ fn finish_tree_table_append(
         }
         for path in &info.shifted {
             if let Some(b) = box_at_mut(&mut root, path) {
-                recompute_paint_tree(b, &ink);
+                recompute_paint_tree(b, &text_ink);
             }
         }
         for n in &info.shift_nodes {
@@ -2160,7 +2368,7 @@ fn finish_tree_table_append(
                     Some(b) => b,
                     None => return false,
                 };
-                match box_metrics_recompute(b, &tb, &tree.metrics) {
+                match box_metrics_recompute(b, &text_ink, &tree.metrics) {
                     Some(m) => m,
                     None => return false,
                 }
@@ -2175,7 +2383,7 @@ fn finish_tree_table_append(
         }
         for pref in &prefixes {
             if let Some(b) = box_at_mut(&mut root, pref) {
-                recompute_paint_box(b, &ink);
+                recompute_paint_box(b, &text_ink);
             }
         }
         for n in &fresh {
@@ -2212,6 +2420,7 @@ fn finish_tree_table_append(
 fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
     let _prof = profile_guard("finish_tree");
     let finish_started = Instant::now();
+    let ft_prof = profile_finish_sub_on();
     // One post-order walk does the four full-tree jobs together: scrollable
     // overflow bounds, transformed per-node boxes, script-visible metrics,
     // and per-subtree paint bounds. Each used to get its own full walk.
@@ -2219,8 +2428,9 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
     fn walk(
         b: &mut LayoutBox,
         text_ink: &HashMap<NodeId, (f32, f32, Rect)>,
-        own: &mut HashMap<NodeId, (Rect, LayoutKind)>,
+        boxes: &mut HashMap<NodeId, Rect>,
         generated: &mut HashMap<NodeId, Rect>,
+        own_inline: &mut HashSet<NodeId>,
         out: &mut HashMap<NodeId, ElementMetrics>,
         detached: &mut Vec<(Rect, f32, f32)>,
         boxes_xf: Option<veyra_css::style::Transform2D>,
@@ -2271,9 +2481,14 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
                             .and_modify(|r| *r = r.union(&rect))
                             .or_insert(rect);
                     } else {
-                        own.entry(node)
-                            .and_modify(|(r, _)| *r = r.union(&rect))
-                            .or_insert((rect, b.kind));
+                        if b.kind == LayoutKind::Inline {
+                            own_inline.insert(node);
+                        }
+                        FINISH_TREE_OWN_MAP_INSERTS_REMOVED.with(|c| c.set(c.get() + 1));
+                        boxes
+                            .entry(node)
+                            .and_modify(|r| *r = r.union(&rect))
+                            .or_insert(rect);
                     }
                 }
             }
@@ -2309,8 +2524,9 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
             let (cr, cb, cpb) = walk(
                 c,
                 text_ink,
-                own,
+                boxes,
                 generated,
+                own_inline,
                 out,
                 detached,
                 next_boxes_xf,
@@ -2376,6 +2592,7 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
         )
     }
     let Some(root) = tree.root.as_mut() else { return };
+    let g_text = FtSubGuard::new(ft_prof, 0);
     let mut text_ink: HashMap<NodeId, (f32, f32, Rect)> = HashMap::with_capacity(tree.texts.len());
     for t in &tree.texts {
         let Some(n) = t.owner.or(t.node) else { continue };
@@ -2385,18 +2602,22 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
         e.1 = e.1.max(t.rect.bottom());
         e.2 = e.2.union(&t.rect);
     }
+    drop(g_text);
     let mut content_w = root.rect.right();
     let mut content_h = root.rect.bottom();
-    let mut own: HashMap<NodeId, (Rect, LayoutKind)> = HashMap::new();
+    let mut boxes: HashMap<NodeId, Rect> = HashMap::new();
     let mut generated: HashMap<NodeId, Rect> = HashMap::new();
+    let mut own_inline: HashSet<NodeId> = HashSet::new();
     let mut metrics: HashMap<NodeId, ElementMetrics> = HashMap::new();
     let mut detached: Vec<(Rect, f32, f32)> = Vec::new();
     let mut grid_tracks: HashMap<NodeId, GridTracks> = HashMap::new();
+    let g_walk = FtSubGuard::new(ft_prof, 1);
     walk(
         root,
         &text_ink,
-        &mut own,
+        &mut boxes,
         &mut generated,
+        &mut own_inline,
         &mut metrics,
         &mut detached,
         None,
@@ -2407,31 +2628,38 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
         &mut content_h,
         &mut grid_tracks,
     );
+    drop(g_walk);
+    let g_boxes = FtSubGuard::new(ft_prof, 2);
     tree.grid_tracks = grid_tracks;
     tree.content_size = Size::new(content_w.max(tree.viewport.w), content_h.max(tree.viewport.h));
-    let mut boxes = HashMap::new();
     // A host's generated boxes are part of its geometry only when it has
     // no box of its own or when it is an inline, whose fragments contain them.
-    for (node, (rect, kind)) in &own {
-        let r = match (kind, generated.get(node)) {
-            (LayoutKind::Inline, Some(g)) => rect.union(g),
-            _ => *rect,
-        };
-        boxes.insert(*node, r);
-    }
+    let mut generated_only: HashSet<NodeId> = HashSet::new();
     for (node, g) in generated {
-        boxes.entry(node).or_insert(g);
+        if own_inline.contains(&node) {
+            if let Some(r) = boxes.get_mut(&node) {
+                *r = r.union(&g);
+            } else {
+                boxes.insert(node, g);
+            }
+        } else if !boxes.contains_key(&node) {
+            boxes.insert(node, g);
+            generated_only.insert(node);
+        }
     }
     let mut groups: HashMap<NodeId, Rect> = HashMap::new();
     for (node, rect) in &boxes {
         let Some(parent) = doc.parent(*node) else { continue };
-        if matches!(doc.tag_name(parent), "tbody" | "thead" | "tfoot") && !own.contains_key(&parent) {
+        if matches!(doc.tag_name(parent), "tbody" | "thead" | "tfoot")
+            && (!boxes.contains_key(&parent) || generated_only.contains(&parent))
+        {
             groups.entry(parent).and_modify(|r| *r = r.union(rect)).or_insert(*rect);
         }
     }
     for (node, r) in groups {
         boxes.insert(node, r);
     }
+    drop(g_boxes);
     let finish_boxes = boxes.len() as u64;
     let finish_texts = tree.texts.len() as u64;
     tree.boxes = boxes;
@@ -2855,6 +3083,7 @@ pub fn relayout_subtree(
     let Some(root) = tree.root.as_ref() else {
         return relayout_subtree_single(doc, styles, fonts, images, viewport, tree, dirty, true);
     };
+    let dispatch_guard = LayoutSubGuard::new(prof_sub, 16, 16);
     let mut groups: Vec<(Vec<usize>, Vec<NodeId>)> = Vec::new();
     for n in dirty {
         // A detached node has no box. Check that before searching the box tree,
@@ -2944,6 +3173,7 @@ pub fn relayout_subtree(
             merged.push((cp, nodes));
         }
     }
+    dispatch_guard.finish();
     let mut groups_unchanged = true;
     for (_, nodes) in merged {
         // Prefer the inner candidate when it can be proven exact in place
@@ -5565,6 +5795,7 @@ fn try_patch_block_children(
             let fresh_ns = p_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
             add_layout_sub(0, p_map_ns);
             add_layout_sub(1, fresh_ns);
+            let out_t = Instant::now();
             eprintln!(
                 "PROBE_PATCH map_ns={} group_ns={} child_ns={} children={} old_texts={} old_images={} grouped={} comparisons={} fresh_boxes={}",
                 p_map_ns,
@@ -5577,6 +5808,7 @@ fn try_patch_block_children(
                 comparisons,
                 fresh_boxes
             );
+            add_layout_sub(15, out_t.elapsed().as_nanos() as u64);
         }
         Some((new_box, fresh_boxes, child_shifts, text_shifts, style_updates))
     })();
@@ -5601,7 +5833,7 @@ fn relayout_subtree_single(
 ) -> bool {
     let _prof = profile_guard("relayout_subtree_single");
     let prof_sub = profile_on();
-    let prep_t = prof_sub.then(Instant::now);
+    let prep_guard = LayoutSubGuard::new(prof_sub, 11, 14);
     // `VEYRA_DEBUG_INCREMENTAL=1` names the guard that declined, so a page
     // that never takes this path says which rule to look at first.
     macro_rules! decline {
@@ -6086,9 +6318,7 @@ fn relayout_subtree_single(
     let mut patched_child_shifts: Option<Vec<f32>> = None;
     let mut patched_text_shifts: Vec<(usize, f32)> = Vec::new();
     let mut patched_style_updates: Option<Vec<(usize, Rc<ComputedStyle>)>> = None;
-    if let Some(t) = prep_t {
-        add_layout_sub(11, t.elapsed().as_nanos() as u64);
-    }
+    prep_guard.finish();
     let mut new_box = if absolute_candidate {
         let Some(new_style) = styles.styles.get(&node) else {
             decline!("the absolute candidate has no style");
@@ -6816,6 +7046,7 @@ fn relayout_subtree_single(
         add_layout_sub(9, post_text_ns);
         add_layout_sub(10, post_image_ns);
         let map_ns = post_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+        let out_t = Instant::now();
         eprintln!(
             "PROBE_POST swap_ns={} text_ns={} image_ns={} map_ns={} map_path={} old_nodes={} new_nodes={} texts_scanned={} texts_inserted={}",
             post_boxes_ns,
@@ -6828,10 +7059,12 @@ fn relayout_subtree_single(
             text_scanned,
             inserted_texts
         );
+        add_layout_sub(15, out_t.elapsed().as_nanos() as u64);
     }
     // A combined root reflow always refreshes the full post-order maps
     // (scroll sizes, metrics, document size) in the caller; only the layout
     // pass itself was shared.
+    let tail_t = prof_sub.then(Instant::now);
     tree.last_single_unchanged = if root_meet { false } else { finish_unchanged || incremental_ok };
     let _ = (cell_hits, cell_misses, row_hits, row_misses);
     tree.cell_widths = cell_widths;
@@ -6850,6 +7083,9 @@ fn relayout_subtree_single(
         );
     }
     debug_print_line_cache();
+    if let Some(t) = tail_t {
+        add_layout_sub(17, t.elapsed().as_nanos() as u64);
+    }
     true
 }
 
