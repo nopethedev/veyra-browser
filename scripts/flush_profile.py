@@ -94,6 +94,25 @@ for label, subset in [('all', flushes),
     for key, name in layout_sub_keys:
         v = sum(f.get(key, 0) for f in subset)
         print(f"PHASE layout_sub {label} {name} total_ms={ms(v):.3f} share={(v / lsum) if lsum else 0.0:.4f}")
+    ft_sub_keys = (
+        ('ft_full_text_ink_ns', 'full_text_ink_build'),
+        ('ft_full_walk_ns', 'full_walk_geometry'),
+        ('ft_full_boxes_ns', 'full_boxes_map_build'),
+        ('ft_inc_path_ns', 'inc_path_lookup'),
+        ('ft_inc_text_ink_ns', 'inc_text_ink_build'),
+        ('ft_inc_remove_ns', 'inc_remove_nodes'),
+        ('ft_inc_walk_ns', 'inc_walk_new_row'),
+        ('ft_inc_gen_ns', 'inc_generated_merge'),
+        ('ft_inc_metrics_ns', 'inc_ancestor_metrics'),
+        ('ft_inc_paint_ns', 'inc_ancestor_paint'),
+        ('ft_inc_marks_ns', 'inc_changed_marks'),
+        ('ft_inc_overflow_ns', 'inc_overflow_walk'),
+        ('ft_inc_prelude_ns', 'inc_prelude'),
+        ('ft_inc_tail_ns', 'inc_post_tail'),
+    )
+    for key, name in ft_sub_keys:
+        v = sum(f.get(key, 0) for f in subset)
+        print(f"PHASE finish_tree_sub {label} {name} total_ms={ms(v):.3f} share={(v / lsum) if lsum else 0.0:.4f}")
     print(f"  layout_subtree_ms={ms(ev_sum.get('relayout_subtree', 0)):.3f} transform_only_ms={ms(ev_sum.get('try_relayout_transform_only', 0)):.3f} single_ms={ms(ev_sum.get('relayout_subtree_single', 0)):.3f} finish_tree_ms={ms(ev_sum.get('finish_tree', 0)):.3f} full_layout_ms={ms(ev_sum.get('layout_document_at', 0)):.3f}")
     r = [x for x in restyles]
     # restyle events are included in pending; derive from events

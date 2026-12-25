@@ -360,6 +360,8 @@ thread_local! {
     static FINISH_TREE_LOOKUPS_SAVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     // Hash lookups removed from the incremental and table-append text/ink maps.
     static FINISH_TREE_TEXT_LOOKUPS_SAVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // finish_tree full/incremental sub-phase ns for the current flush.
+    static PROFILE_FT_SUB_NS: std::cell::Cell<[u64; 14]> = const { std::cell::Cell::new([0; 14]) };
 }
 
 pub fn reset_mirror_copy_counters() {
@@ -430,6 +432,7 @@ pub fn finish_tree_text_lookup_save_count() -> u64 {
 pub fn reset_profile_fragment_group_ns() {
     PROFILE_FRAGMENT_GROUP_NS.with(|c| c.set(0));
     PROFILE_LAYOUT_SUB_NS.with(|c| c.set([0; 18]));
+    PROFILE_FT_SUB_NS.with(|c| c.set([0; 14]));
     PROFILE_FINISH_TREE_SUPPRESS.with(|c| c.set(0));
 }
 
@@ -447,6 +450,46 @@ fn add_layout_sub(index: usize, ns: u64) {
 
 pub fn profile_layout_subphases() -> [u64; 18] {
     PROFILE_LAYOUT_SUB_NS.with(|c| c.get())
+}
+
+fn profile_finish_sub_on() -> bool {
+    profile_on() && PROFILE_FINISH_TREE_SUPPRESS.with(|c| c.get()) == 0
+}
+
+fn add_ft_sub(index: usize, ns: u64) {
+    if PROFILE_FINISH_TREE_SUPPRESS.with(|c| c.get()) == 0 {
+        PROFILE_FT_SUB_NS.with(|c| {
+            let mut a = c.get();
+            a[index] = a[index].saturating_add(ns);
+            c.set(a);
+        });
+    }
+}
+
+pub fn profile_finish_tree_subphases() -> [u64; 14] {
+    PROFILE_FT_SUB_NS.with(|c| c.get())
+}
+
+struct FtSubGuard {
+    start: Option<Instant>,
+    index: usize,
+}
+
+impl FtSubGuard {
+    fn new(prof: bool, index: usize) -> Self {
+        Self {
+            start: prof.then(Instant::now),
+            index,
+        }
+    }
+}
+
+impl Drop for FtSubGuard {
+    fn drop(&mut self) {
+        if let Some(t) = self.start.take() {
+            add_ft_sub(self.index, t.elapsed().as_nanos() as u64);
+        }
+    }
 }
 
 /// Times one layout sub-phase. `finish` credits the completed target; an early
@@ -1920,11 +1963,15 @@ fn finish_tree_text_incremental(
     old_nodes: &HashSet<NodeId>,
     new_nodes: &HashSet<NodeId>,
 ) -> bool {
+    let ft_prof = profile_finish_sub_on();
+    let g_prelude = FtSubGuard::new(ft_prof, 12);
     if tree.root.is_none() || tree.last_maps_dirty {
         return false;
     }
     let mut root = tree.root.take().unwrap();
+    drop(g_prelude);
     let ok = (|| -> bool {
+        let g_path = FtSubGuard::new(ft_prof, 3);
         let mut prefixes = Vec::with_capacity(candidate_path.len() + 1);
         prefixes.push(candidate_path.to_vec());
         let mut p = candidate_path.to_vec();
@@ -1944,6 +1991,8 @@ fn finish_tree_text_incremental(
             }
             path_nodes.insert(b.node.unwrap());
         }
+        drop(g_path);
+        let g_text = FtSubGuard::new(ft_prof, 4);
         let cap = new_nodes.len() + path_nodes.len();
         let mut text_ink: HashMap<NodeId, (f32, f32, Rect)> = HashMap::with_capacity(cap);
         for t in &tree.texts {
@@ -1956,6 +2005,8 @@ fn finish_tree_text_incremental(
                 e.2 = e.2.union(&t.rect);
             }
         }
+        drop(g_text);
+        let g_remove = FtSubGuard::new(ft_prof, 5);
         for n in new_nodes.iter().chain(old_nodes.iter()) {
             tree.boxes.remove(n);
             tree.metrics.remove(n);
@@ -1969,6 +2020,8 @@ fn finish_tree_text_incremental(
         let mut generated: HashMap<NodeId, Rect> = HashMap::new();
         let mut inline_nodes: HashSet<NodeId> = HashSet::new();
         let mut detached: Vec<(Rect, f32, f32)> = Vec::new();
+        drop(g_remove);
+        let g_walk = FtSubGuard::new(ft_prof, 6);
         walk_new_row(
             candidate,
             &text_ink,
@@ -1978,6 +2031,8 @@ fn finish_tree_text_incremental(
             &mut inline_nodes,
             &mut detached,
         );
+        drop(g_walk);
+        let g_gen = FtSubGuard::new(ft_prof, 7);
         for (node, g) in generated {
             if inline_nodes.contains(&node) {
                 if let Some(r) = tree.boxes.get_mut(&node) {
@@ -1989,6 +2044,8 @@ fn finish_tree_text_incremental(
                 tree.boxes.entry(node).or_insert(g);
             }
         }
+        drop(g_gen);
+        let g_metrics = FtSubGuard::new(ft_prof, 8);
         for pref in prefixes.iter().skip(1) {
             let m = {
                 let Some(b) = box_at(&root, pref) else { return false };
@@ -2002,11 +2059,15 @@ fn finish_tree_text_incremental(
             tree.metrics.insert(n, m);
             tree.boxes.insert(n, b.rect);
         }
+        drop(g_metrics);
+        let g_paint = FtSubGuard::new(ft_prof, 9);
         for pref in &prefixes {
             if let Some(b) = box_at_mut(&mut root, pref) {
                 recompute_paint_box(b, &text_ink);
             }
         }
+        drop(g_paint);
+        let g_marks = FtSubGuard::new(ft_prof, 10);
         for n in new_nodes.iter().chain(old_nodes.iter()) {
             tree.last_changed_metrics.insert(*n);
         }
@@ -2017,6 +2078,8 @@ fn finish_tree_text_incremental(
                 }
             }
         }
+        drop(g_marks);
+        let g_overflow = FtSubGuard::new(ft_prof, 11);
         // A clipping candidate whose own box did not change and holds no
         // out-of-flow box cannot extend the document's scroll bounds; keep
         // the previous content size instead of a full root overflow walk.
@@ -2030,13 +2093,16 @@ fn finish_tree_text_incremental(
                 Size::new(content_w.max(tree.viewport.w), content_h.max(tree.viewport.h));
             tree.finish_tree_incremental_overflow_passes += 1;
         }
+        drop(g_overflow);
         true
     })();
+    let g_tail = FtSubGuard::new(ft_prof, 13);
     tree.root = Some(root);
     if !ok {
         return false;
     }
     tree.finish_tree_incremental_calls += 1;
+    drop(g_tail);
     true
 }
 
@@ -2249,6 +2315,7 @@ fn finish_tree_table_append(
 fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
     let _prof = profile_guard("finish_tree");
     let finish_started = Instant::now();
+    let ft_prof = profile_finish_sub_on();
     // One post-order walk does the four full-tree jobs together: scrollable
     // overflow bounds, transformed per-node boxes, script-visible metrics,
     // and per-subtree paint bounds. Each used to get its own full walk.
@@ -2413,6 +2480,7 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
         )
     }
     let Some(root) = tree.root.as_mut() else { return };
+    let g_text = FtSubGuard::new(ft_prof, 0);
     let mut text_ink: HashMap<NodeId, (f32, f32, Rect)> = HashMap::with_capacity(tree.texts.len());
     for t in &tree.texts {
         let Some(n) = t.owner.or(t.node) else { continue };
@@ -2422,6 +2490,7 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
         e.1 = e.1.max(t.rect.bottom());
         e.2 = e.2.union(&t.rect);
     }
+    drop(g_text);
     let mut content_w = root.rect.right();
     let mut content_h = root.rect.bottom();
     let mut own: HashMap<NodeId, (Rect, LayoutKind)> = HashMap::new();
@@ -2429,6 +2498,7 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
     let mut metrics: HashMap<NodeId, ElementMetrics> = HashMap::new();
     let mut detached: Vec<(Rect, f32, f32)> = Vec::new();
     let mut grid_tracks: HashMap<NodeId, GridTracks> = HashMap::new();
+    let g_walk = FtSubGuard::new(ft_prof, 1);
     walk(
         root,
         &text_ink,
@@ -2444,6 +2514,8 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
         &mut content_h,
         &mut grid_tracks,
     );
+    drop(g_walk);
+    let g_boxes = FtSubGuard::new(ft_prof, 2);
     tree.grid_tracks = grid_tracks;
     tree.content_size = Size::new(content_w.max(tree.viewport.w), content_h.max(tree.viewport.h));
     let mut boxes = HashMap::new();
@@ -2469,6 +2541,7 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
     for (node, r) in groups {
         boxes.insert(node, r);
     }
+    drop(g_boxes);
     let finish_boxes = boxes.len() as u64;
     let finish_texts = tree.texts.len() as u64;
     tree.boxes = boxes;
