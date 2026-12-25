@@ -358,6 +358,8 @@ thread_local! {
     static PATCH_TEXT_SHIFT_FRAGMENTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     // Hash lookups in finish_tree that the merged text/ink pass no longer does.
     static FINISH_TREE_LOOKUPS_SAVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // Hash lookups removed from the incremental and table-append text/ink maps.
+    static FINISH_TREE_TEXT_LOOKUPS_SAVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 pub fn reset_mirror_copy_counters() {
@@ -380,6 +382,7 @@ pub fn reset_mirror_copy_counters() {
     PATCH_TEXT_SHIFT_SKIPPED.with(|c| c.set(0));
     PATCH_TEXT_SHIFT_FRAGMENTS.with(|c| c.set(0));
     FINISH_TREE_LOOKUPS_SAVED.with(|c| c.set(0));
+    FINISH_TREE_TEXT_LOOKUPS_SAVED.with(|c| c.set(0));
 }
 
 pub fn patch_group_fragment_count() -> u64 {
@@ -416,6 +419,10 @@ pub fn patch_text_shift_fragment_count() -> u64 {
 
 pub fn finish_tree_lookup_save_count() -> u64 {
     FINISH_TREE_LOOKUPS_SAVED.with(|c| c.get())
+}
+
+pub fn finish_tree_text_lookup_save_count() -> u64 {
+    FINISH_TREE_TEXT_LOOKUPS_SAVED.with(|c| c.get())
 }
 
 /// Fragment grouping walk time accumulated for the current flush; only
@@ -1637,7 +1644,7 @@ fn metrics_return_extent(b: &LayoutBox, m: &ElementMetrics) -> (f32, f32) {
 
 fn box_metrics_recompute(
     b: &LayoutBox,
-    tb: &HashMap<NodeId, (f32, f32)>,
+    text_ink: &HashMap<NodeId, (f32, f32, Rect)>,
     metrics: &HashMap<NodeId, ElementMetrics>,
 ) -> Option<ElementMetrics> {
     if b.pseudo.is_some() || b.kind == LayoutKind::Text {
@@ -1646,7 +1653,7 @@ fn box_metrics_recompute(
     let pad = b.padding_box();
     let mut right = pad.right();
     let mut bottom = pad.bottom();
-    if let Some((tr, tbk)) = b.node.and_then(|n| tb.get(&n)) {
+    if let Some((tr, tbk, _)) = b.node.and_then(|n| text_ink.get(&n)) {
         right = right.max(*tr);
         bottom = bottom.max(*tbk);
     }
@@ -1758,8 +1765,7 @@ fn collect_subtree_nodes(b: &LayoutBox, out: &mut HashSet<NodeId>) {
 #[allow(clippy::too_many_arguments)]
 fn walk_new_row(
     b: &mut LayoutBox,
-    tb: &HashMap<NodeId, (f32, f32)>,
-    ink: &HashMap<NodeId, Rect>,
+    text_ink: &HashMap<NodeId, (f32, f32, Rect)>,
     boxes: &mut HashMap<NodeId, Rect>,
     metrics: &mut HashMap<NodeId, ElementMetrics>,
     generated: &mut HashMap<NodeId, Rect>,
@@ -1787,13 +1793,12 @@ fn walk_new_row(
     let pad = b.padding_box();
     let mut right = pad.right();
     let mut bottom = pad.bottom();
-    if let Some((tr, tbk)) = b.node.and_then(|n| tb.get(&n)) {
-        right = right.max(*tr);
-        bottom = bottom.max(*tbk);
-    }
     let mut paint_r = b.rect;
     if let Some(n) = b.node {
-        if let Some(t) = ink.get(&n) {
+        FINISH_TREE_TEXT_LOOKUPS_SAVED.with(|c| c.set(c.get() + 1));
+        if let Some((tr, tbk, t)) = text_ink.get(&n) {
+            right = right.max(*tr);
+            bottom = bottom.max(*tbk);
             paint_r = paint_r.union(t);
         }
     }
@@ -1815,8 +1820,7 @@ fn walk_new_row(
     for c in &mut b.children {
         let (cr, cb, cpb) = walk_new_row(
             c,
-            tb,
-            ink,
+            text_ink,
             boxes,
             metrics,
             generated,
@@ -1879,17 +1883,17 @@ fn walk_new_row(
     )
 }
 
-fn recompute_paint_tree(b: &mut LayoutBox, ink: &HashMap<NodeId, Rect>) -> Rect {
+fn recompute_paint_tree(b: &mut LayoutBox, text_ink: &HashMap<NodeId, (f32, f32, Rect)>) -> Rect {
     for c in &mut b.children {
-        recompute_paint_tree(c, ink);
+        recompute_paint_tree(c, text_ink);
     }
-    recompute_paint_box(b, ink)
+    recompute_paint_box(b, text_ink)
 }
 
-fn recompute_paint_box(b: &mut LayoutBox, ink: &HashMap<NodeId, Rect>) -> Rect {
+fn recompute_paint_box(b: &mut LayoutBox, text_ink: &HashMap<NodeId, (f32, f32, Rect)>) -> Rect {
     let mut r = b.rect;
     if let Some(n) = b.node {
-        if let Some(t) = ink.get(&n) {
+        if let Some((_, _, t)) = text_ink.get(&n) {
             r = r.union(t);
         }
     }
@@ -1941,15 +1945,15 @@ fn finish_tree_text_incremental(
             path_nodes.insert(b.node.unwrap());
         }
         let cap = new_nodes.len() + path_nodes.len();
-        let mut tb: HashMap<NodeId, (f32, f32)> = HashMap::with_capacity(cap);
-        let mut ink: HashMap<NodeId, Rect> = HashMap::with_capacity(cap);
+        let mut text_ink: HashMap<NodeId, (f32, f32, Rect)> = HashMap::with_capacity(cap);
         for t in &tree.texts {
             let Some(n) = t.owner.or(t.node) else { continue };
             if new_nodes.contains(&n) || path_nodes.contains(&n) {
-                let e = tb.entry(n).or_insert((0.0, 0.0));
+                FINISH_TREE_TEXT_LOOKUPS_SAVED.with(|c| c.set(c.get() + 1));
+                let e = text_ink.entry(n).or_insert((0.0, 0.0, t.rect));
                 e.0 = e.0.max(t.rect.right());
                 e.1 = e.1.max(t.rect.bottom());
-                ink.entry(n).and_modify(|r| *r = r.union(&t.rect)).or_insert(t.rect);
+                e.2 = e.2.union(&t.rect);
             }
         }
         for n in new_nodes.iter().chain(old_nodes.iter()) {
@@ -1967,8 +1971,7 @@ fn finish_tree_text_incremental(
         let mut detached: Vec<(Rect, f32, f32)> = Vec::new();
         walk_new_row(
             candidate,
-            &tb,
-            &ink,
+            &text_ink,
             &mut tree.boxes,
             &mut tree.metrics,
             &mut generated,
@@ -1989,7 +1992,7 @@ fn finish_tree_text_incremental(
         for pref in prefixes.iter().skip(1) {
             let m = {
                 let Some(b) = box_at(&root, pref) else { return false };
-                match box_metrics_recompute(b, &tb, &tree.metrics) {
+                match box_metrics_recompute(b, &text_ink, &tree.metrics) {
                     Some(m) => m,
                     None => return false,
                 }
@@ -2001,7 +2004,7 @@ fn finish_tree_text_incremental(
         }
         for pref in &prefixes {
             if let Some(b) = box_at_mut(&mut root, pref) {
-                recompute_paint_box(b, &ink);
+                recompute_paint_box(b, &text_ink);
             }
         }
         for n in new_nodes.iter().chain(old_nodes.iter()) {
@@ -2110,15 +2113,15 @@ fn finish_tree_table_append(
                 collect_subtree_nodes(b, &mut targets);
             }
         }
-        let mut tb: HashMap<NodeId, (f32, f32)> = HashMap::new();
-        let mut ink: HashMap<NodeId, Rect> = HashMap::new();
+        let mut text_ink: HashMap<NodeId, (f32, f32, Rect)> = HashMap::new();
         for t in &tree.texts {
             let Some(n) = t.owner.or(t.node) else { continue };
             if targets.contains(&n) {
-                let e = tb.entry(n).or_insert((0.0, 0.0));
+                FINISH_TREE_TEXT_LOOKUPS_SAVED.with(|c| c.set(c.get() + 1));
+                let e = text_ink.entry(n).or_insert((0.0, 0.0, t.rect));
                 e.0 = e.0.max(t.rect.right());
                 e.1 = e.1.max(t.rect.bottom());
-                ink.entry(n).and_modify(|r| *r = r.union(&t.rect)).or_insert(t.rect);
+                e.2 = e.2.union(&t.rect);
             }
         }
         let mut fresh = new_nodes.clone();
@@ -2139,8 +2142,7 @@ fn finish_tree_table_append(
             };
             walk_new_row(
                 b,
-                &tb,
-                &ink,
+                &text_ink,
                 &mut tree.boxes,
                 &mut tree.metrics,
                 &mut generated,
@@ -2175,7 +2177,7 @@ fn finish_tree_table_append(
         }
         for path in &info.shifted {
             if let Some(b) = box_at_mut(&mut root, path) {
-                recompute_paint_tree(b, &ink);
+                recompute_paint_tree(b, &text_ink);
             }
         }
         for n in &info.shift_nodes {
@@ -2195,7 +2197,7 @@ fn finish_tree_table_append(
                     Some(b) => b,
                     None => return false,
                 };
-                match box_metrics_recompute(b, &tb, &tree.metrics) {
+                match box_metrics_recompute(b, &text_ink, &tree.metrics) {
                     Some(m) => m,
                     None => return false,
                 }
@@ -2210,7 +2212,7 @@ fn finish_tree_table_append(
         }
         for pref in &prefixes {
             if let Some(b) = box_at_mut(&mut root, pref) {
-                recompute_paint_box(b, &ink);
+                recompute_paint_box(b, &text_ink);
             }
         }
         for n in &fresh {
