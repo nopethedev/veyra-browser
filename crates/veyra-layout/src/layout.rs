@@ -2461,6 +2461,7 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
         content_w: &mut f32,
         content_h: &mut f32,
         grid_tracks: &mut HashMap<NodeId, GridTracks>,
+        counters: &mut (u64, u64),
     ) -> (f32, f32, Rect) {
         let local_tf = box_transform(b);
         if b.pseudo.is_none() {
@@ -2505,7 +2506,7 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
                         if b.kind == LayoutKind::Inline {
                             own_inline.insert(node);
                         }
-                        FINISH_TREE_OWN_MAP_INSERTS_REMOVED.with(|c| c.set(c.get() + 1));
+                        counters.1 += 1;
                         boxes
                             .entry(node)
                             .and_modify(|r| *r = r.union(&rect))
@@ -2519,7 +2520,7 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
         let mut bottom = pad.bottom();
         let mut paint_r = b.rect;
         if let Some(n) = b.node {
-            FINISH_TREE_LOOKUPS_SAVED.with(|c| c.set(c.get() + 1));
+            counters.0 += 1;
             if let Some((tr, tb, t)) = text_ink.get(&n) {
                 right = right.max(*tr);
                 bottom = bottom.max(*tb);
@@ -2557,6 +2558,7 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
                 content_w,
                 content_h,
                 grid_tracks,
+                counters,
             );
             match c.abs_cb {
                 Some(cb_rect) => detached.push((cb_rect, cr, cb)),
@@ -2612,28 +2614,26 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
             paint_r,
         )
     }
+    if tree.root.is_none() {
+        return;
+    }
+    let mut boxes: HashMap<NodeId, Rect> = std::mem::take(&mut tree.boxes);
+    boxes.clear();
+    let mut generated: HashMap<NodeId, Rect> = HashMap::new();
+    let mut own_inline: HashSet<NodeId> = HashSet::new();
+    let mut metrics: HashMap<NodeId, ElementMetrics> = std::mem::take(&mut tree.metrics);
+    metrics.clear();
+    let mut detached: Vec<(Rect, f32, f32)> = Vec::new();
+    let mut grid_tracks: HashMap<NodeId, GridTracks> = std::mem::take(&mut tree.grid_tracks);
+    grid_tracks.clear();
     let Some(root) = tree.root.as_mut() else { return };
     let g_text = FtSubGuard::new(ft_prof, 0);
-    let mut text_ink_map: HashMap<NodeId, (f32, f32, Rect)> =
-        HashMap::with_capacity(tree.texts.len());
-    for t in &tree.texts {
-        let Some(n) = t.owner.or(t.node) else { continue };
-        FINISH_TREE_LOOKUPS_SAVED.with(|c| c.set(c.get() + 1));
-        let e = text_ink_map.entry(n).or_insert((0.0, 0.0, t.rect));
-        e.0 = e.0.max(t.rect.right());
-        e.1 = e.1.max(t.rect.bottom());
-        e.2 = e.2.union(&t.rect);
-    }
-    let text_ink = TextInk::Sparse(text_ink_map);
+    let text_ink = build_text_ink_dense(&tree.texts);
+    FINISH_TREE_LOOKUPS_SAVED.with(|c| c.set(c.get() + tree.texts.len() as u64));
     drop(g_text);
     let mut content_w = root.rect.right();
     let mut content_h = root.rect.bottom();
-    let mut boxes: HashMap<NodeId, Rect> = HashMap::new();
-    let mut generated: HashMap<NodeId, Rect> = HashMap::new();
-    let mut own_inline: HashSet<NodeId> = HashSet::new();
-    let mut metrics: HashMap<NodeId, ElementMetrics> = HashMap::new();
-    let mut detached: Vec<(Rect, f32, f32)> = Vec::new();
-    let mut grid_tracks: HashMap<NodeId, GridTracks> = HashMap::new();
+    let mut counters = (0u64, 0u64);
     let g_walk = FtSubGuard::new(ft_prof, 1);
     walk(
         root,
@@ -2650,7 +2650,10 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
         &mut content_w,
         &mut content_h,
         &mut grid_tracks,
+        &mut counters,
     );
+    FINISH_TREE_LOOKUPS_SAVED.with(|c| c.set(c.get() + counters.0));
+    FINISH_TREE_OWN_MAP_INSERTS_REMOVED.with(|c| c.set(c.get() + counters.1));
     drop(g_walk);
     let g_boxes = FtSubGuard::new(ft_prof, 2);
     tree.grid_tracks = grid_tracks;
