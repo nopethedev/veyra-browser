@@ -674,6 +674,7 @@ pub fn profile_guard(name: &'static str) -> Option<ProfGuard> {
 pub struct FragmentGroupPlan {
     candidate: Option<NodeId>,
     child_epoch: u64,
+    key_hash: u64,
     child_nodes: Vec<NodeId>,
     text_keys: Vec<(Option<NodeId>, Option<NodeId>)>,
     image_nodes: Vec<NodeId>,
@@ -4922,9 +4923,29 @@ fn try_patch_block_children(
             from_node.or_else(|| t.owner.and_then(resolve_child_node))
         };
         let child_epoch = doc.child_epoch();
+        let mut key_hash: u64 = 1469598103934665603;
+        let mut mix = |v: u32| {
+            key_hash ^= v as u64;
+            key_hash = key_hash.wrapping_mul(1099511628211);
+        };
+        mix(node.0);
+        mix(child_count as u32);
+        for c in &candidate.children {
+            mix(c.node.map_or(u32::MAX, |n| n.0));
+        }
+        mix(old_texts.len() as u32);
+        for t in old_texts {
+            mix(t.node.map_or(u32::MAX, |n| n.0));
+            mix(t.owner.map_or(u32::MAX, |n| n.0));
+        }
+        mix(old_images.len() as u32);
+        for im in old_images {
+            mix(im.node.0);
+        }
         let mut hit_idx: Option<usize> = None;
         for (pi, plan) in plans.iter().enumerate() {
-            if plan.candidate != Some(node)
+            if plan.key_hash != key_hash
+                || plan.candidate != Some(node)
                 || plan.child_nodes.len() != child_count
                 || !plan
                     .child_nodes
@@ -5045,6 +5066,7 @@ fn try_patch_block_children(
                 FragmentGroupPlan {
                     candidate: Some(node),
                     child_epoch,
+                    key_hash,
                     child_nodes: candidate.children.iter().map(|c| c.node.unwrap()).collect(),
                     text_keys: old_texts.iter().map(|t| (t.node, t.owner)).collect(),
                     image_nodes: old_images.iter().map(|im| im.node).collect(),
