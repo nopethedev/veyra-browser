@@ -2805,17 +2805,24 @@ fn update_box_paths(
     b: &LayoutBox,
     path: &mut Vec<usize>,
     cache: &mut HashMap<NodeId, Vec<usize>>,
-    seen: &mut HashSet<NodeId>,
+    seen: &mut NodeBitset,
 ) -> u64 {
     let mut updated = 0u64;
     if let Some(n) = b.node {
         seen.insert(n);
-        let same = cache
-            .get(&n)
-            .is_some_and(|p| p.as_slice() == path.as_slice());
-        if !same {
-            cache.insert(n, path.clone());
-            updated += 1;
+        // One hash probe per node: most nodes in a patched subtree are new,
+        // so a get-then-insert pair hashed every new node twice.
+        match cache.entry(n) {
+            std::collections::hash_map::Entry::Occupied(mut o) => {
+                if o.get().as_slice() != path.as_slice() {
+                    *o.get_mut() = path.clone();
+                    updated += 1;
+                }
+            }
+            std::collections::hash_map::Entry::Vacant(v) => {
+                v.insert(path.clone());
+                updated += 1;
+            }
         }
     }
     for (i, c) in b.children.iter().enumerate() {
@@ -6880,6 +6887,12 @@ fn relayout_subtree_single(
     let prof_post = prof_sub;
     let mut post_t = prof_post.then(Instant::now);
     let mut post_boxes_ns: u64 = 0;
+    let mut swap_collect_ns: u64 = 0;
+    let mut swap_paths_ns: u64 = 0;
+    let mut paths_update_ns: u64 = 0;
+    let mut paths_remove_ns: u64 = 0;
+    let mut swap_assign_ns: u64 = 0;
+    let mut swap_tail_ns: u64 = 0;
     let mut post_text_ns: u64 = 0;
     let mut post_image_ns: u64 = 0;
     let mut text_retain_ns: u64 = 0;
@@ -6901,20 +6914,35 @@ fn relayout_subtree_single(
         tree.last_damage_full = true;
         tree.last_maps_full = true;
     }
-    let mut seen_nodes: HashSet<NodeId> =
-        HashSet::with_capacity(old_nodes.len().max(new_nodes.len()));
+    if prof_post {
+        swap_collect_ns = post_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+        post_t = Some(Instant::now());
+    }
+    let mut seen_nodes = NodeBitset::empty_for(&old_nodes);
+    if prof_post {
+        post_t = Some(Instant::now());
+    }
     let inserted_paths = {
         let mut path = candidate_path.clone();
         update_box_paths(&new_box, &mut path, &mut tree.box_paths, &mut seen_nodes)
     };
+    if prof_post {
+        paths_update_ns = post_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+        post_t = Some(Instant::now());
+    }
     let mut removed_paths = 0u64;
     for n in &old_nodes {
-        if !seen_nodes.contains(n) && tree.box_paths.remove(n).is_some() {
+        if !seen_nodes.contains(*n) && tree.box_paths.remove(n).is_some() {
             removed_paths += 1;
         }
     }
     PATCH_PATH_REMOVES.with(|c| c.set(c.get() + removed_paths));
     PATCH_PATH_INSERTS.with(|c| c.set(c.get() + inserted_paths));
+    if prof_post {
+        paths_remove_ns = post_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+        swap_paths_ns = paths_update_ns + paths_remove_ns;
+        post_t = Some(Instant::now());
+    }
     let root = tree.root.as_mut().unwrap();
     *box_at_mut(root, &candidate_path).unwrap() = new_box;
     if let Some(shifts) = patched_child_shifts {
@@ -6950,6 +6978,10 @@ fn relayout_subtree_single(
             shift_box_down(b, delta, &movers, &grown);
         }
     }
+    if prof_post {
+        swap_assign_ns = post_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+        post_t = Some(Instant::now());
+    }
     if track_paint {
         for n in &shift_nodes {
             tree.last_changed_boxes.insert(*n);
@@ -6984,7 +7016,8 @@ fn relayout_subtree_single(
         }
     }
     if prof_post {
-        post_boxes_ns = post_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+        swap_tail_ns = post_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+        post_boxes_ns = swap_collect_ns + swap_paths_ns + swap_assign_ns + swap_tail_ns;
         post_t = Some(Instant::now());
     }
     // Replace the old subtree's text and image runs in place, so paint order
@@ -7135,7 +7168,7 @@ fn relayout_subtree_single(
         let map_ns = post_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
         let out_t = Instant::now();
         eprintln!(
-            "PROBE_POST swap_ns={} text_ns={} image_ns={} map_ns={} map_path={} old_nodes={} new_nodes={} texts_scanned={} texts_inserted={} retain_ns={} splice_ns={} shift_ns={} patched_ns={}",
+            "PROBE_POST swap_ns={} text_ns={} image_ns={} map_ns={} map_path={} old_nodes={} new_nodes={} texts_scanned={} texts_inserted={} retain_ns={} splice_ns={} shift_ns={} patched_ns={} collect_ns={} paths_ns={} assign_ns={} tail_ns={} paths_update_ns={} paths_remove_ns={}",
             post_boxes_ns,
             post_text_ns,
             post_image_ns,
@@ -7148,7 +7181,13 @@ fn relayout_subtree_single(
             text_retain_ns,
             text_splice_ns,
             text_shift_ns,
-            text_patched_ns
+            text_patched_ns,
+            swap_collect_ns,
+            swap_paths_ns,
+            swap_assign_ns,
+            swap_tail_ns,
+            paths_update_ns,
+            paths_remove_ns
         );
         add_layout_sub(15, out_t.elapsed().as_nanos() as u64);
     }
