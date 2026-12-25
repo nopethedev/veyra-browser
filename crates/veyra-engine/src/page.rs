@@ -4567,9 +4567,11 @@ impl Page {
         let flush_cpu_t0 = thread_cpu_ns();
         let mut flush_style = std::time::Duration::ZERO;
         let prof = veyra_layout::layout::profile_on();
+        if prof {
+            veyra_layout::layout::reset_profile_fragment_group_ns();
+        }
         let mut prof_style_ns: u64 = 0;
         let mut prof_layout_ns: u64 = 0;
-        let mut prof_copy_ns: u64 = 0;
         {
             let mut s = state.borrow_mut();
             if s.styles_seq != s.mutation_seq {
@@ -4744,12 +4746,17 @@ impl Page {
         let mut copy_boxes_ns: u64 = 0;
         let mut copy_metrics_ns: u64 = 0;
         let mut copy_text_ns: u64 = 0;
+        let mut copyback_ns: u64 = 0;
         let mut s = state.borrow_mut();
         // The flush tree is already the live geometry tree. DOM readers use
         // its boxes and metrics directly, so the old per-flush copy into
         // `s.boxes`/`s.metrics` is skipped here; rebuild moves the maps out
         // once when it needs the paint-side comparison views.
         s.flush_copy_skipped += 1;
+        if prof {
+            copyback_ns = copy_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+            copy_t = Some(std::time::Instant::now());
+        }
         // Only rebuild advances the text signatures. The next paint must
         // compare against the previous frame, even after several DOM reads.
         s.svg_boxes.clear();
@@ -4785,22 +4792,48 @@ impl Page {
         s.flush_style_ns += flush_style.as_nanos() as u64;
         s.flush_layout_only_ns += flush_layout_time.as_nanos() as u64;
         let flush_total_ns = flush_t0.elapsed().as_nanos() as u64;
-        if let Some(t) = prof_copy_started { prof_copy_ns = t.elapsed().as_nanos() as u64; }
         if prof {
+            let fragment_group_ns =
+                veyra_layout::layout::profile_fragment_group_ns().min(prof_layout_ns);
+            let layout_ns = prof_layout_ns.saturating_sub(fragment_group_ns);
+            let paint_prep_ns = copy_text_ns;
             let other_ns = flush_total_ns
                 .saturating_sub(prof_style_ns)
-                .saturating_sub(prof_layout_ns)
-                .saturating_sub(prof_copy_ns);
+                .saturating_sub(layout_ns)
+                .saturating_sub(fragment_group_ns)
+                .saturating_sub(copyback_ns)
+                .saturating_sub(paint_prep_ns);
+            let share = |ns: u64| {
+                if flush_total_ns > 0 {
+                    ns as f64 / flush_total_ns as f64
+                } else {
+                    0.0
+                }
+            };
             eprintln!(
-                "PROF_FLUSH total_ns={} style_ns={} layout_ns={} copy_ns={} other_ns={} dirty_roots={} incremental={} full={}",
+                "PROF_FLUSH total_ns={} style_ns={} layout_ns={} fragment_group_ns={} copyback_ns={} paint_prep_ns={} other_ns={} dirty_roots={} incremental={} full={} style_ms={:.3} style_share={:.4} layout_ms={:.3} layout_share={:.4} fragment_group_ms={:.3} fragment_group_share={:.4} copyback_ms={:.3} copyback_share={:.4} paint_prep_ms={:.3} paint_prep_share={:.4} other_ms={:.3} other_share={:.4}",
                 flush_total_ns,
                 prof_style_ns,
-                prof_layout_ns,
-                prof_copy_ns,
+                layout_ns,
+                fragment_group_ns,
+                copyback_ns,
+                paint_prep_ns,
                 other_ns,
                 dirty.len(),
                 if used_incremental { 1 } else { 0 },
-                if used_incremental { 0 } else { 1 }
+                if used_incremental { 0 } else { 1 },
+                prof_style_ns as f64 / 1e6,
+                share(prof_style_ns),
+                layout_ns as f64 / 1e6,
+                share(layout_ns),
+                fragment_group_ns as f64 / 1e6,
+                share(fragment_group_ns),
+                copyback_ns as f64 / 1e6,
+                share(copyback_ns),
+                paint_prep_ns as f64 / 1e6,
+                share(paint_prep_ns),
+                other_ns as f64 / 1e6,
+                share(other_ns)
             );
         }
         drop(s);

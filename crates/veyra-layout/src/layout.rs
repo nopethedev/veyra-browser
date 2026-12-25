@@ -348,6 +348,7 @@ thread_local! {
     static PATCH_TEXT_SPLICED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_FULL_FINISHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_INCREMENTAL_FINISHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PROFILE_FRAGMENT_GROUP_NS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 pub fn reset_mirror_copy_counters() {
@@ -386,6 +387,16 @@ pub fn patch_group_skip_count() -> u64 {
 
 pub fn patch_fallback_relayout_count() -> u64 {
     PATCH_FALLBACK_RELAYOUTS.with(|c| c.get())
+}
+
+/// Fragment grouping walk time accumulated for the current flush; only
+/// updated while `VEYRA_PROFILE_FLUSH=1` is on.
+pub fn reset_profile_fragment_group_ns() {
+    PROFILE_FRAGMENT_GROUP_NS.with(|c| c.set(0));
+}
+
+pub fn profile_fragment_group_ns() -> u64 {
+    PROFILE_FRAGMENT_GROUP_NS.with(|c| c.get())
 }
 
 pub fn patch_path_remove_count() -> u64 {
@@ -5493,6 +5504,7 @@ fn try_patch_block_children(
         // PATCH_GROUP_VECS stays zero: the chain arrays replace the old
         // per-child grouping Vecs (2 per child per patch before r157).
         if prof {
+            PROFILE_FRAGMENT_GROUP_NS.with(|c| c.set(c.get().saturating_add(p_group_ns)));
             let fresh_ns = p_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
             eprintln!(
                 "PROBE_PATCH map_ns={} group_ns={} child_ns={} children={} old_texts={} old_images={} grouped={} comparisons={} fresh_boxes={}",
