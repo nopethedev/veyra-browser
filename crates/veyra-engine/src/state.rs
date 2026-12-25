@@ -424,6 +424,23 @@ pub struct DomState {
 }
 
 impl DomState {
+    /// Geometry boxes from the live flush tree. The per-flush copy into
+    /// `self.boxes` is gone; readers use the maintained tree directly and fall
+    /// back to the old map only before the first layout exists.
+    pub(crate) fn layout_boxes(&self) -> &HashMap<NodeId, Rect> {
+        self.flush_tree
+            .as_ref()
+            .map(|(_, tree)| &tree.boxes)
+            .unwrap_or(&self.boxes)
+    }
+
+    pub(crate) fn layout_metrics(&self) -> &HashMap<NodeId, veyra_layout::ElementMetrics> {
+        self.flush_tree
+            .as_ref()
+            .map(|(_, tree)| &tree.metrics)
+            .unwrap_or(&self.metrics)
+    }
+
     pub fn new(doc: Document, viewport: Size) -> DomState {
         let base = doc.base_url.clone();
         let mut styles = StyleEngine::new();

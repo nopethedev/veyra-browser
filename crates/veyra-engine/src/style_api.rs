@@ -471,7 +471,7 @@ pub fn make_computed_style(
             return Ok(Value::string(content_value(&style, pseudo)));
         }
         if name == "transform" {
-            return Ok(Value::string(transform_value(&style, s.boxes.get(&n).copied())));
+            return Ok(Value::string(transform_value(&style, s.layout_boxes().get(&n).copied())));
         }
         Ok(Value::string(computed_value(&style, &name)))
     });
@@ -552,7 +552,7 @@ pub fn make_computed_style(
                 return Ok(Value::string(content_value(&style, pseudo)));
             }
             if kebab == "transform" {
-                return Ok(Value::string(transform_value(&style, s.boxes.get(&n).copied())));
+                return Ok(Value::string(transform_value(&style, s.layout_boxes().get(&n).copied())));
             }
             Ok(Value::string(computed_value(&style, &kebab)))
         });
@@ -579,7 +579,7 @@ pub(crate) fn commit_animation_styles(
         let s = st.borrow();
         s.styles.waapi_commit_style(kind, id, &base, now)?
     };
-    let rect = st.borrow().boxes.get(&node).copied();
+    let rect = st.borrow().layout_boxes().get(&node).copied();
     let mut updates = Vec::new();
     for key in keys {
         let value = if key == "transform" {

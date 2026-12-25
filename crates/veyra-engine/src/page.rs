@@ -2364,6 +2364,7 @@ impl Drop for Page {
             s.boxes.clear();
             s.text_owner_sigs.clear();
             s.metrics.clear();
+            s.flush_tree = None;
             s.shadow_modes.clear();
             s.interface_protos.clear();
             s.element_protos.clear();
@@ -2415,9 +2416,9 @@ pub(crate) fn update_timeline_env_from_state(
         let mut nodes: HashMap<veyra_dom::NodeId, veyra_css::cascade::TimelineNode> =
             HashMap::new();
         for (order, n) in s.doc.elements_in_document_order().into_iter().enumerate() {
-            let Some(m) = s.metrics.get(&n) else { continue };
+            let Some(m) = s.layout_metrics().get(&n) else { continue };
             let rect = m.border_box;
-            if rect.w <= 0.0 && rect.h <= 0.0 && s.boxes.get(&n).is_none() {
+            if rect.w <= 0.0 && rect.h <= 0.0 && s.layout_boxes().get(&n).is_none() {
                 continue;
             }
             let pad = rect.inset(&m.border);
@@ -3137,6 +3138,16 @@ impl Page {
                 fixed_borrows += 1;
                 self.state.borrow_mut()
             }};
+        }
+        // The flush tree is the live geometry source between paints. Move its
+        // maps into the paint-side cache here, once per rebuild, instead of
+        // copying every box and metric out after each patch flush.
+        {
+            let mut s = state_mut!();
+            if let Some((_, tree)) = s.flush_tree.take() {
+                s.boxes = tree.boxes;
+                s.metrics = tree.metrics;
+            }
         }
         // What the last painted frame covered, so the new layout can be
         // compared box by box and only the moved ones repainted. Keeping the
@@ -4734,27 +4745,14 @@ impl Page {
         let mut copy_metrics_ns: u64 = 0;
         let mut copy_text_ns: u64 = 0;
         let mut s = state.borrow_mut();
-        s.flush_copy_box_entries += tree.boxes.len() as u64;
-        let mut boxes = std::mem::take(&mut s.boxes);
-        boxes.clear();
-        boxes.extend(tree.boxes.iter().map(|(k, v)| (*k, *v)));
-        s.boxes = boxes;
-        if prof {
-            copy_boxes_ns = copy_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
-            copy_t = Some(std::time::Instant::now());
-        }
+        // The flush tree is already the live geometry tree. DOM readers use
+        // its boxes and metrics directly, so the old per-flush copy into
+        // `s.boxes`/`s.metrics` is skipped here; rebuild moves the maps out
+        // once when it needs the paint-side comparison views.
+        s.flush_copy_skipped += 1;
         // Only rebuild advances the text signatures. The next paint must
         // compare against the previous frame, even after several DOM reads.
         s.svg_boxes.clear();
-        s.flush_copy_metric_entries += tree.metrics.len() as u64;
-        let mut metrics = std::mem::take(&mut s.metrics);
-        metrics.clear();
-        metrics.extend(tree.metrics.iter().map(|(k, v)| (*k, v.clone())));
-        s.metrics = metrics;
-        if prof {
-            copy_metrics_ns = copy_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
-            copy_t = Some(std::time::Instant::now());
-        }
         s.grid_tracks = tree
             .grid_tracks
             .iter()
@@ -4834,7 +4832,7 @@ impl Page {
                 }
             }
             let cur = svg_root?;
-            let root_rect = *s.boxes.get(&cur)?;
+            let root_rect = *s.layout_boxes().get(&cur)?;
             if root_rect.w <= 0.0 || root_rect.h <= 0.0 {
                 return None;
             }
@@ -7062,7 +7060,7 @@ impl Page {
                         _ => false,
                     }
                 })
-                .filter(|n| s.boxes.get(n).map(|r| r.w > 0.0 || r.h > 0.0).unwrap_or(false))
+                .filter(|n| s.layout_boxes().get(n).map(|r| r.w > 0.0 || r.h > 0.0).unwrap_or(false))
                 .collect();
             (list, s.focused)
         };
@@ -7085,7 +7083,7 @@ impl Page {
         let _ = self.dispatch_simple(next, "focus");
         let _ = self.dispatch_simple(next, "focusin");
         // Bring it into view.
-        let rect = self.state.borrow().boxes.get(&next).copied();
+        let rect = self.state.borrow().layout_boxes().get(&next).copied();
         if let Some(r) = rect {
             let sc = self.scroll();
             if r.y < sc.y || r.bottom() > sc.y + self.viewport.h {

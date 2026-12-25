@@ -3631,14 +3631,17 @@ pub fn deliver_intersections(it: &mut Interp, state: &Rc<RefCell<DomState>>) -> 
     use veyra_common::Rect;
     let batches: Vec<(Value, Value, Vec<(Value, Rect, Rect, Rect, bool, f64)>)> = {
         let mut s = state.borrow_mut();
-        if s.intersection_targets.is_empty() || s.boxes.is_empty() {
+        let mut targets = std::mem::take(&mut s.intersection_targets);
+        if targets.is_empty() || s.layout_boxes().is_empty() {
+            s.intersection_targets = targets;
             return false;
         }
         let scroll = s.scroll;
         let viewport = s.viewport;
         let mut out: Vec<(u64, Value, Value, Vec<(Value, Rect, Rect, Rect, bool, f64)>)> = Vec::new();
-        let DomState { intersection_targets, boxes, doc, .. } = &mut *s;
-        for t in intersection_targets.iter_mut() {
+        for t in targets.iter_mut() {
+            let boxes = s.layout_boxes();
+            let doc = &s.doc;
             let root_rect = match t.root {
                 Some(r) => boxes.get(&r).copied().map(|b| Rect::new(b.x - scroll.x, b.y - scroll.y, b.w, b.h)),
                 None => Some(Rect::new(0.0, 0.0, viewport.w, viewport.h)),
@@ -3688,6 +3691,7 @@ pub fn deliver_intersections(it: &mut Interp, state: &Rc<RefCell<DomState>>) -> 
                 None => out.push((t.observer, t.callback.clone(), t.owner.clone(), vec![entry])),
             }
         }
+        s.intersection_targets = targets;
         out.into_iter().map(|(_, cb, owner, list)| (cb, owner, list)).collect()
     };
     let ran = !batches.is_empty();
@@ -3741,12 +3745,17 @@ pub fn deliver_resizes(it: &mut Interp, state: &Rc<RefCell<DomState>>) -> bool {
     type Sizes = (f32, f32, f32, f32, f32, f32);
     let batches: Vec<(Value, Value, Vec<(Value, Sizes)>)> = {
         let mut s = state.borrow_mut();
-        if s.resize_targets.is_empty() || s.boxes.is_empty() {
+        let mut targets = std::mem::take(&mut s.resize_targets);
+        if targets.is_empty() || s.layout_boxes().is_empty() {
+            s.resize_targets = targets;
             return false;
         }
         let mut out: Vec<(u64, Value, Value, Vec<(Value, Sizes)>)> = Vec::new();
-        let DomState { resize_targets, boxes, metrics, styles, doc, .. } = &mut *s;
-        for t in resize_targets.iter_mut() {
+        for t in targets.iter_mut() {
+            let boxes = s.layout_boxes();
+            let metrics = s.layout_metrics();
+            let styles = &s.styles;
+            let doc = &s.doc;
             // (content w, content h, padding left, padding top, border-box w, border-box h)
             let sizes: Sizes = match (doc.is_in_document(t.node), boxes.get(&t.node), styles.styles.get(&t.node)) {
                 (true, Some(b), Some(style)) => {
@@ -3779,6 +3788,7 @@ pub fn deliver_resizes(it: &mut Interp, state: &Rc<RefCell<DomState>>) -> bool {
                 None => out.push((t.observer, t.callback.clone(), t.owner.clone(), vec![entry])),
             }
         }
+        s.resize_targets = targets;
         out.into_iter().map(|(_, cb, owner, list)| (cb, owner, list)).collect()
     };
     let ran = !batches.is_empty();

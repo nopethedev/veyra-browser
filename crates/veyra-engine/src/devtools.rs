@@ -596,10 +596,10 @@ impl Page {
     pub fn devtools_box(&mut self, node: NodeId) -> Option<Rect> {
         self.ensure_layout();
         let s = self.state.borrow();
-        if let Some(metrics) = s.metrics.get(&node) {
+        if let Some(metrics) = s.layout_metrics().get(&node) {
             return Some(metrics.border_box);
         }
-        s.boxes.get(&node).copied()
+        s.layout_boxes().get(&node).copied()
     }
 
     /// Box model plus computed values and the winning declaration per property.
@@ -667,14 +667,14 @@ fn box_model_of(s: &crate::state::DomState, node: NodeId) -> Option<DevBoxModel>
     }
     let style = s.styles.style(el);
     let border_box = s
-        .metrics
+        .layout_metrics()
         .get(&el)
         .map(|m| m.border_box)
-        .or_else(|| s.boxes.get(&el).copied())?;
+        .or_else(|| s.layout_boxes().get(&el).copied())?;
     let parent_w = s
         .doc
         .parent(el)
-        .and_then(|p| s.boxes.get(&p))
+        .and_then(|p| s.layout_boxes().get(&p))
         .map(|r| r.w)
         .unwrap_or(border_box.w);
     let border = style.border_edges_width();
