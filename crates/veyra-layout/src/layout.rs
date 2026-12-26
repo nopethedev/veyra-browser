@@ -1718,15 +1718,15 @@ fn finish_text_sig(t: &TextFragment) -> (Option<u32>, f32, f32, f32, f32) {
 /// the text extents `finish_tree` derives unchanged.
 fn finish_texts_eq(
     tree: &LayoutTree,
-    old_nodes: &HashSet<NodeId>,
+    old_nodes: &NodeBitset,
     new_texts: &[Rc<TextFragment>],
 ) -> bool {
     let mut old: Vec<_> = tree
         .texts
         .iter()
         .filter(|t| {
-            t.node.is_some_and(|n| old_nodes.contains(&n))
-                || t.owner.is_some_and(|n| old_nodes.contains(&n))
+            t.node.is_some_and(|n| old_nodes.contains(n))
+                || t.owner.is_some_and(|n| old_nodes.contains(n))
         })
         .map(|t| finish_text_sig(t))
         .collect();
@@ -1891,16 +1891,42 @@ fn collect_subtree_nodes(b: &LayoutBox, out: &mut HashSet<NodeId>) {
 /// the same node sets once per text fragment; node ids are small integers.
 struct NodeBitset {
     words: Vec<u64>,
+    count: usize,
+}
+
+struct NodeBitsetIter<'a> {
+    words: &'a [u64],
+    word: usize,
+    bits: u64,
+}
+
+impl Iterator for NodeBitsetIter<'_> {
+    type Item = NodeId;
+
+    fn next(&mut self) -> Option<NodeId> {
+        loop {
+            if self.bits != 0 {
+                let bit = self.bits.trailing_zeros() as usize;
+                self.bits &= self.bits - 1;
+                return Some(NodeId((self.word * 64 + bit) as u32));
+            }
+            if self.word >= self.words.len() {
+                return None;
+            }
+            self.bits = self.words[self.word];
+            self.word += 1;
+        }
+    }
 }
 
 impl NodeBitset {
     fn new() -> Self {
-        Self { words: Vec::new() }
+        Self { words: Vec::new(), count: 0 }
     }
 
     fn from_set(set: &HashSet<NodeId>) -> Self {
         let max = set.iter().map(|n| n.0 as usize).max().map_or(0, |m| m + 1);
-        let mut bits = Self { words: vec![0u64; (max + 63) / 64] };
+        let mut bits = Self { words: vec![0u64; (max + 63) / 64], count: 0 };
         for n in set {
             bits.insert(*n);
         }
@@ -1910,7 +1936,12 @@ impl NodeBitset {
     /// Zeroed bitset sized for the ids in `set`, ready to collect new members.
     fn empty_for(set: &HashSet<NodeId>) -> Self {
         let max = set.iter().map(|n| n.0 as usize).max().map_or(0, |m| m + 1);
-        Self { words: vec![0u64; (max + 63) / 64] }
+        Self { words: vec![0u64; (max + 63) / 64], count: 0 }
+    }
+
+    /// Zeroed bitset with the same word capacity as `other`.
+    fn empty_like(other: &NodeBitset) -> Self {
+        Self { words: vec![0u64; other.words.len()], count: 0 }
     }
 
     /// Sets the bit and returns true when it was not set before.
@@ -1922,13 +1953,24 @@ impl NodeBitset {
         }
         let mask = 1u64 << (i & 63);
         let was = (self.words[w] & mask) != 0;
-        self.words[w] |= mask;
+        if !was {
+            self.words[w] |= mask;
+            self.count += 1;
+        }
         !was
     }
 
     fn contains(&self, n: NodeId) -> bool {
         let i = n.0 as usize;
         self.words.get(i >> 6).is_some_and(|w| (*w & (1u64 << (i & 63))) != 0)
+    }
+
+    fn len(&self) -> usize {
+        self.count
+    }
+
+    fn iter(&self) -> NodeBitsetIter<'_> {
+        NodeBitsetIter { words: &self.words, word: 0, bits: 0 }
     }
 }
 
@@ -2140,8 +2182,8 @@ fn recompute_paint_box(b: &mut LayoutBox, text_ink: &TextInk) -> Rect {
 fn finish_tree_text_incremental(
     tree: &mut LayoutTree,
     candidate_path: &[usize],
-    old_nodes: &HashSet<NodeId>,
-    new_nodes: &HashSet<NodeId>,
+    old_nodes: &NodeBitset,
+    new_nodes: &NodeBitset,
 ) -> bool {
     let ft_prof = profile_finish_sub_on();
     let g_prelude = FtSubGuard::new(ft_prof, 12);
@@ -2180,21 +2222,21 @@ fn finish_tree_text_incremental(
         let mut dup_skipped = 0u64;
         let mut reused_nodes = 0u64;
         for n in old_nodes.iter() {
-            tree.last_changed_metrics.insert(*n);
+            tree.last_changed_metrics.insert(n);
             if new_nodes.contains(n) {
                 reused_nodes += 1;
                 continue;
             }
-            tree.boxes.remove(n);
-            tree.metrics.remove(n);
+            tree.boxes.remove(&n);
+            tree.metrics.remove(&n);
         }
         for n in new_nodes.iter() {
             if old_nodes.contains(n) {
                 dup_skipped += 1;
                 continue;
             }
-            tree.boxes.remove(n);
-            tree.metrics.remove(n);
+            tree.boxes.remove(&n);
+            tree.metrics.remove(&n);
         }
         FINISH_TREE_REMOVE_DUP_SKIPPED.with(|c| c.set(c.get() + dup_skipped));
         FINISH_TREE_REMOVE_REUSED_NODES.with(|c| c.set(c.get() + reused_nodes));
@@ -2206,7 +2248,7 @@ fn finish_tree_text_incremental(
         let mut detached: Vec<(Rect, f32, f32)> = Vec::new();
         drop(g_remove);
         let g_walk = FtSubGuard::new(ft_prof, 6);
-        let mut walked_nodes = NodeBitset::empty_for(&new_nodes);
+        let mut walked_nodes = NodeBitset::empty_like(new_nodes);
         // The shape check is folded into this walk, so the candidate subtree
         // is traversed once instead of once for the precheck and once to walk.
         if walk_new_row(
@@ -2810,10 +2852,15 @@ fn update_box_paths(
     path: &mut Vec<usize>,
     cache: &mut HashMap<NodeId, Vec<usize>>,
     seen: &mut NodeBitset,
+    new_nodes: &mut NodeBitset,
+    collect_new: bool,
 ) -> u64 {
     let mut updated = 0u64;
     if let Some(n) = b.node {
         seen.insert(n);
+        if collect_new {
+            new_nodes.insert(n);
+        }
         // One hash probe per node: most nodes in a patched subtree are new,
         // so a get-then-insert pair hashed every new node twice.
         match cache.entry(n) {
@@ -2831,7 +2878,7 @@ fn update_box_paths(
     }
     for (i, c) in b.children.iter().enumerate() {
         path.push(i);
-        updated += update_box_paths(c, path, cache, seen);
+        updated += update_box_paths(c, path, cache, seen, new_nodes, collect_new);
         path.pop();
     }
     updated
@@ -3053,6 +3100,15 @@ fn subtree_nodes(b: &LayoutBox, out: &mut HashSet<NodeId>) {
     }
     for c in &b.children {
         subtree_nodes(c, out);
+    }
+}
+
+fn subtree_nodes_bits(b: &LayoutBox, out: &mut NodeBitset) {
+    if let Some(n) = b.node {
+        out.insert(n);
+    }
+    for c in &b.children {
+        subtree_nodes_bits(c, out);
     }
 }
 
@@ -5154,12 +5210,12 @@ fn style_width_only_changed(old: &ComputedStyle, new: &ComputedStyle) -> Option<
 
 fn collect_subtree_texts(
     tree: &LayoutTree,
-    nodes: &HashSet<NodeId>,
+    nodes: &NodeBitset,
     out: &mut Vec<Rc<TextFragment>>,
 ) {
     for t in &tree.texts {
-        let inside = t.node.is_some_and(|n| nodes.contains(&n))
-            || t.owner.is_some_and(|n| nodes.contains(&n));
+        let inside = t.node.is_some_and(|n| nodes.contains(n))
+            || t.owner.is_some_and(|n| nodes.contains(n));
         if inside {
             out.push(Rc::clone(t));
         }
@@ -5743,6 +5799,8 @@ fn try_patch_block_children(
             }
         }
         let child_is_dirty = |child: NodeId| -> bool { dirty_children.contains(child) };
+        engine.texts.reserve(old_texts.len());
+        engine.images_out.reserve(old_images.len());
         let mut new_children: Vec<ChildBox> = Vec::with_capacity(rendered.len());
         let mut child_shifts: Vec<f32> = Vec::with_capacity(rendered.len());
         let mut text_shifts: Vec<(usize, f32)> = Vec::new();
@@ -5790,18 +5848,15 @@ fn try_patch_block_children(
                     }
                     ti = text_next[ti];
                 }
-                let mut imgs = Vec::new();
                 let mut ii = image_head[i];
                 while ii != usize::MAX {
-                    imgs.push(old_images[ii].clone());
-                    ii = image_next[ii];
-                }
-                if dy.abs() > 1e-6 {
-                    for im in &mut imgs {
+                    let mut im = old_images[ii].clone();
+                    if dy.abs() > 1e-6 {
                         im.rect.y += dy;
                     }
+                    engine.images_out.push(im);
+                    ii = image_next[ii];
                 }
-                engine.images_out.extend(imgs);
                 cursor_y = b.rect.bottom() + dy + b.margin.bottom;
                 new_children.push(b);
             } else {
@@ -6322,8 +6377,8 @@ fn relayout_subtree_single(
     if track_paint {
         collect_hidden_box_nodes(candidate, inherited_clip, &mut hidden_removed);
     }
-    let mut old_nodes = HashSet::new();
-    subtree_nodes(candidate, &mut old_nodes);
+    let mut old_nodes = NodeBitset::new();
+    subtree_nodes_bits(candidate, &mut old_nodes);
     let mut cell_widths = std::mem::take(&mut tree.cell_widths);
     let mut row_layouts = std::mem::take(&mut tree.row_layouts);
     let mut table_geometry = std::mem::take(&mut tree.table_geometry);
@@ -6917,16 +6972,9 @@ fn relayout_subtree_single(
     let mut text_splice_ns: u64 = 0;
     let mut text_shift_ns: u64 = 0;
     let mut text_patched_ns: u64 = 0;
-    let mut new_nodes = HashSet::new();
-    if track_paint || try_incremental_maps {
-        collect_subtree_nodes(&new_box, &mut new_nodes);
-    }
-    if track_paint {
-        for n in old_nodes.iter().chain(new_nodes.iter()) {
-            tree.last_changed_boxes.insert(*n);
-            tree.last_changed_texts.insert(*n);
-        }
-    } else {
+    let collect_new_nodes = track_paint || try_incremental_maps;
+    let mut new_nodes = NodeBitset::new();
+    if !track_paint {
         // Geometry readers copy complete maps. No damage or map deltas
         // are available to a consumer of this mirror.
         tree.last_damage_full = true;
@@ -6936,21 +6984,34 @@ fn relayout_subtree_single(
         swap_collect_ns = post_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
         post_t = Some(Instant::now());
     }
-    let mut seen_nodes = NodeBitset::empty_for(&old_nodes);
+    let mut seen_nodes = NodeBitset::empty_like(&old_nodes);
     if prof_post {
         post_t = Some(Instant::now());
     }
     let inserted_paths = {
         let mut path = candidate_path.clone();
-        update_box_paths(&new_box, &mut path, &mut tree.box_paths, &mut seen_nodes)
+        update_box_paths(
+            &new_box,
+            &mut path,
+            &mut tree.box_paths,
+            &mut seen_nodes,
+            &mut new_nodes,
+            collect_new_nodes,
+        )
     };
+    if track_paint {
+        for n in old_nodes.iter().chain(new_nodes.iter()) {
+            tree.last_changed_boxes.insert(n);
+            tree.last_changed_texts.insert(n);
+        }
+    }
     if prof_post {
         paths_update_ns = post_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
         post_t = Some(Instant::now());
     }
     let mut removed_paths = 0u64;
-    for n in &old_nodes {
-        if !seen_nodes.contains(*n) && tree.box_paths.remove(n).is_some() {
+    for n in old_nodes.iter() {
+        if !seen_nodes.contains(n) && tree.box_paths.remove(&n).is_some() {
             removed_paths += 1;
         }
     }
@@ -7043,7 +7104,7 @@ fn relayout_subtree_single(
     let mut first_text = tree.texts.len();
     let mut removed_owners = Vec::new();
     let text_scanned = tree.texts.len() as u64;
-    let old_bits = NodeBitset::from_set(&old_nodes);
+    let old_bits = &old_nodes;
     let mut kept_len = 0usize;
     tree.texts.retain(|t| {
         let inside = t.node.is_some_and(|n| old_bits.contains(n))
@@ -7134,7 +7195,7 @@ fn relayout_subtree_single(
     let mut first_image = tree.images.len();
     let mut kept = Vec::with_capacity(tree.images.len());
     for im in tree.images.drain(..) {
-        if old_nodes.contains(&im.node) {
+        if old_nodes.contains(im.node) {
             first_image = first_image.min(kept.len());
         } else {
             kept.push(im);
