@@ -5992,6 +5992,8 @@ fn try_patch_block_children(
         };
         mix(node.0);
         mix(child_count as u32);
+        mix(doc.child_epoch() as u32);
+        mix(doc.shadow_epoch() as u32);
         for c in &candidate.children {
             if let Some(cn) = c.node {
                 mix(cn.0);
