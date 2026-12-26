@@ -853,20 +853,17 @@ pub fn profile_guard(name: &'static str) -> Option<ProfGuard> {
 #[derive(Debug, Clone, Default)]
 pub struct FragmentGroupPlan {
     candidate: Option<NodeId>,
-    child_epoch: u64,
-    shadow_epoch: u64,
-    dom_children: Vec<NodeId>,
-    dom_child_epochs: Vec<u64>,
     key_hash: u64,
-    child_nodes: Vec<NodeId>,
-    text_keys: Vec<(Option<NodeId>, Option<NodeId>)>,
-    image_nodes: Vec<NodeId>,
-    text_child: Vec<u32>,
-    image_child: Vec<u32>,
-    text_head: Vec<usize>,
-    text_next: Vec<usize>,
-    image_head: Vec<usize>,
-    image_next: Vec<usize>,
+    child_count: usize,
+    /// Per-child contiguous text run `[start, end)` when the whole grouping
+    /// is contiguous; otherwise the chain arrays below are used.
+    runs_ok: bool,
+    text_start: Rc<[u32]>,
+    text_end: Rc<[u32]>,
+    text_head: Rc<[usize]>,
+    text_next: Rc<[usize]>,
+    image_head: Rc<[usize]>,
+    image_next: Rc<[usize]>,
 }
 
 /// Per-node text ink (`right`, `bottom`, union rect). The incremental pass
@@ -887,16 +884,14 @@ impl TextInk {
 }
 
 fn build_text_ink_dense(texts: &[Rc<TextFragment>]) -> TextInk {
-    let mut max = 0usize;
-    for t in texts {
-        if let Some(n) = t.owner.or(t.node) {
-            max = max.max(n.0 as usize);
-        }
-    }
-    let mut dense: Vec<Option<(f32, f32, Rect)>> = vec![None; max + 1];
+    let mut dense: Vec<Option<(f32, f32, Rect)>> = Vec::with_capacity(texts.len().max(16));
     for t in texts {
         let Some(n) = t.owner.or(t.node) else { continue };
-        let e = dense[n.0 as usize].get_or_insert((t.rect.right(), t.rect.bottom(), t.rect));
+        let idx = n.0 as usize;
+        if idx >= dense.len() {
+            dense.resize(idx + 1, None);
+        }
+        let e = dense[idx].get_or_insert((t.rect.right(), t.rect.bottom(), t.rect));
         e.0 = e.0.max(t.rect.right());
         e.1 = e.1.max(t.rect.bottom());
         e.2 = e.2.union(&t.rect);
@@ -991,6 +986,9 @@ pub struct LayoutTree {
     pub laid_paths_this_flush: Vec<Vec<usize>>,
     /// Reused fragment grouping plans for recent block-child patches.
     pub fragment_group_plans: Vec<FragmentGroupPlan>,
+    /// Transform-dirty nodes whose box styles were already patched before
+    /// relayout; the transform-only path refreshes their derived geometry.
+    pub prepatched_transforms: Vec<NodeId>,
 }
 
 #[derive(Clone, Debug)]
@@ -1478,6 +1476,8 @@ pub fn patch_box_transform_styles(
     styles: &veyra_css::StyleEngine,
     nodes: &[NodeId],
 ) {
+    tree.prepatched_transforms.clear();
+    tree.prepatched_transforms.extend_from_slice(nodes);
     if nodes.is_empty() {
         return;
     }
@@ -1727,24 +1727,40 @@ fn finish_texts_eq(
     new_texts: &[Rc<TextFragment>],
 ) -> bool {
     // When the replacement list is the same shared fragments in the same
-    // order, the text extents are equal without building or sorting keys.
+    // order, or each pair already has an equal finish signature, the text
+    // extents are equal without building or sorting key arrays.
     let mut old_iter = tree.texts.iter().filter(|t| {
         t.node.is_some_and(|n| old_nodes.contains(n))
             || t.owner.is_some_and(|n| old_nodes.contains(n))
     });
     let mut new_iter = new_texts.iter();
-    let mut same_handles = true;
+    let mut same_order = true;
     loop {
         match (old_iter.next(), new_iter.next()) {
             (None, None) => break,
-            (Some(a), Some(b)) if Rc::ptr_eq(a, b) => {}
+            (Some(a), Some(b)) => {
+                if Rc::ptr_eq(a, b) {
+                    continue;
+                }
+                let sa = finish_text_sig(a);
+                let sb = finish_text_sig(b);
+                if !(sa.0 == sb.0
+                    && (sa.1 - sb.1).abs() < 1e-3
+                    && (sa.2 - sb.2).abs() < 1e-3
+                    && (sa.3 - sb.3).abs() < 1e-3
+                    && (sa.4 - sb.4).abs() < 1e-3)
+                {
+                    same_order = false;
+                    break;
+                }
+            }
             _ => {
-                same_handles = false;
+                same_order = false;
                 break;
             }
         }
     }
-    if same_handles {
+    if same_order {
         return true;
     }
     let mut old: Vec<_> = tree
@@ -1948,6 +1964,10 @@ impl Iterator for NodeBitsetIter<'_> {
 impl NodeBitset {
     fn new() -> Self {
         Self { words: Vec::new(), count: 0 }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.count == 0
     }
 
     fn from_set(set: &HashSet<NodeId>) -> Self {
@@ -2205,11 +2225,52 @@ fn recompute_paint_box(b: &mut LayoutBox, text_ink: &TextInk) -> Rect {
     r
 }
 
+fn parent_transform_for_path(
+    root: &LayoutBox,
+    path: &[usize],
+) -> Option<veyra_css::style::Transform2D> {
+    let mut xf: Option<veyra_css::style::Transform2D> = None;
+    let mut cur = root;
+    for &i in &path[..path.len().saturating_sub(1)] {
+        let Some(c) = cur.children.get(i) else { break };
+        cur = c;
+        xf = match (xf, box_transform(cur)) {
+            (Some(p), Some(l)) => Some(p.multiply(&l)),
+            (p, l) => l.or(p),
+        };
+    }
+    xf
+}
+
+fn refresh_transformed_subtree_boxes(
+    b: &LayoutBox,
+    parent_xf: Option<veyra_css::style::Transform2D>,
+    boxes: &mut NodeMap<Rect>,
+) {
+    let xf = match (parent_xf, box_transform(b)) {
+        (Some(p), Some(l)) => Some(p.multiply(&l)),
+        (p, l) => l.or(p),
+    };
+    let rect = match &xf {
+        Some(t) => transform_rect(b.rect, t),
+        None => b.rect,
+    };
+    if let Some(n) = b.node {
+        if b.kind != LayoutKind::Text && b.pseudo.is_none() {
+            boxes.insert(n, rect);
+        }
+    }
+    for c in &b.children {
+        refresh_transformed_subtree_boxes(c, xf, boxes);
+    }
+}
+
 fn finish_tree_text_incremental(
     tree: &mut LayoutTree,
     candidate_path: &[usize],
     old_nodes: &NodeBitset,
     new_nodes: &NodeBitset,
+    shift: Option<(&NodeBitset, f32)>,
 ) -> bool {
     let ft_prof = profile_finish_sub_on();
     let g_prelude = FtSubGuard::new(ft_prof, 12);
@@ -2266,6 +2327,48 @@ fn finish_tree_text_incremental(
         }
         FINISH_TREE_REMOVE_DUP_SKIPPED.with(|c| c.set(c.get() + dup_skipped));
         FINISH_TREE_REMOVE_REUSED_NODES.with(|c| c.set(c.get() + reused_nodes));
+        if let Some((shift_nodes, delta)) = shift {
+            for n in shift_nodes.iter() {
+                if let Some(r) = tree.boxes.get_mut(&n) {
+                    r.y += delta;
+                }
+                if let Some(m) = tree.metrics.get_mut(&n) {
+                    m.border_box.y += delta;
+                }
+                tree.last_changed_metrics.insert(n);
+            }
+        }
+        let mut prepatched_refreshed = false;
+        if shift.is_some() && !tree.prepatched_transforms.is_empty() {
+            let nodes = tree.prepatched_transforms.clone();
+            let mut paths = Vec::with_capacity(nodes.len());
+            for n in &nodes {
+                let Some(path) = tree.box_paths.get(n).cloned() else { return false };
+                let Some(b) = box_at(&root, &path) else { return false };
+                fn simple(b: &LayoutBox) -> bool {
+                    if b.pseudo.is_some() || matches!(b.kind, LayoutKind::Inline | LayoutKind::Text) {
+                        return false;
+                    }
+                    b.children.iter().all(|c| simple(c))
+                }
+                if !simple(b) {
+                    return false;
+                }
+                paths.push(path);
+            }
+            for (n, path) in nodes.iter().zip(paths.iter()) {
+                let _ = n;
+                let pxf = parent_transform_for_path(&root, path);
+                let Some(b) = box_at(&root, path) else { return false };
+                refresh_transformed_subtree_boxes(b, pxf, &mut tree.boxes);
+                for end in (0..=path.len()).rev() {
+                    if let Some(ab) = box_at_mut(&mut root, &path[..end]) {
+                        recompute_paint_box(ab, &text_ink);
+                    }
+                }
+            }
+            prepatched_refreshed = true;
+        }
         let Some(candidate) = box_at_mut(&mut root, candidate_path) else {
             return false;
         };
@@ -2335,8 +2438,9 @@ fn finish_tree_text_incremental(
         // A clipping candidate whose own box did not change and holds no
         // out-of-flow box cannot extend the document's scroll bounds; keep
         // the previous content size instead of a full root overflow walk.
-        let skip_overflow = box_at(&root, candidate_path)
-            .is_some_and(|b| b.style.clips_children() && !box_has_out_of_flow(b));
+        let skip_overflow = !prepatched_refreshed
+            && box_at(&root, candidate_path)
+                .is_some_and(|b| b.style.clips_children() && !box_has_out_of_flow(b));
         if !skip_overflow {
             let mut content_w = root.rect.right();
             let mut content_h = root.rect.bottom();
@@ -2354,6 +2458,9 @@ fn finish_tree_text_incremental(
         return false;
     }
     tree.finish_tree_incremental_calls += 1;
+    if ok {
+        tree.prepatched_transforms.clear();
+    }
     drop(g_tail);
     true
 }
@@ -2870,6 +2977,23 @@ fn insert_box_paths(
     }
 }
 
+fn mark_box_path_nodes(
+    b: &LayoutBox,
+    seen: &mut NodeBitset,
+    new_nodes: &mut NodeBitset,
+    collect_new: bool,
+) {
+    if let Some(n) = b.node {
+        seen.insert(n);
+        if collect_new {
+            new_nodes.insert(n);
+        }
+    }
+    for c in b.children.iter() {
+        mark_box_path_nodes(c, seen, new_nodes, collect_new);
+    }
+}
+
 /// Updates cached box paths only where the path changed or the node is new,
 /// and returns how many entries were written. A reused child that stayed at
 /// the same index keeps its old path without a new Vec allocation.
@@ -2880,6 +3004,7 @@ fn update_box_paths(
     seen: &mut NodeBitset,
     new_nodes: &mut NodeBitset,
     collect_new: bool,
+    old_box: Option<&LayoutBox>,
 ) -> u64 {
     let mut updated = 0u64;
     if let Some(n) = b.node {
@@ -2892,7 +3017,12 @@ fn update_box_paths(
         match cache.entry(n) {
             std::collections::hash_map::Entry::Occupied(mut o) => {
                 if o.get().as_slice() != path.as_slice() {
-                    *o.get_mut() = path.clone();
+                    let old = o.get_mut();
+                    if old.len() == path.len() {
+                        old.copy_from_slice(path);
+                    } else {
+                        *old = path.clone();
+                    }
                     updated += 1;
                 }
             }
@@ -2903,8 +3033,25 @@ fn update_box_paths(
         }
     }
     for (i, c) in b.children.iter().enumerate() {
+        let old_child = old_box.and_then(|o| o.children.get(i));
+        if let Some(oc) = old_child {
+            if Rc::ptr_eq(&oc.0, &c.0) {
+                // Same shared child box at the same index: every cached path
+                // below it is already correct, so only record the nodes.
+                mark_box_path_nodes(c, seen, new_nodes, collect_new);
+                continue;
+            }
+        }
         path.push(i);
-        updated += update_box_paths(c, path, cache, seen, new_nodes, collect_new);
+        updated += update_box_paths(
+            c,
+            path,
+            cache,
+            seen,
+            new_nodes,
+            collect_new,
+            old_child.map(|oc| &**oc),
+        );
         path.pop();
     }
     updated
@@ -3045,9 +3192,23 @@ fn rigid_shift_ok_inner(b: &LayoutBox) -> bool {
     b.children.iter().all(|c| rigid_shift_ok_inner(c))
 }
 
+/// True when a subtree has no out-of-flow box at all, so shifting it rigidly
+/// cannot depend on which containing blocks move. This is the common case and
+/// avoids building the mover/grown rectangle lists and checking every box
+/// against them.
+fn rigid_shift_plain(b: &LayoutBox) -> bool {
+    if matches!(b.style.position, Position::Absolute | Position::Fixed) {
+        return false;
+    }
+    b.children.iter().all(|c| rigid_shift_plain(c))
+}
+
 fn shift_box_down(b: &mut LayoutBox, dy: f32, movers: &[Rect], grown: &[Rect]) {
     b.rect.y += dy;
     b.content.y += dy;
+    if b.paint_bounds.w > 0.0 || b.paint_bounds.h > 0.0 {
+        b.paint_bounds.y += dy;
+    }
     for c in &mut b.children {
         if c.style.position == Position::Absolute {
             match abs_fate(c, movers, grown) {
@@ -3089,6 +3250,29 @@ fn collect_unmoved(
     }
 }
 
+fn collect_unmoved_bits(
+    doc: &Document,
+    b: &LayoutBox,
+    movers: &[Rect],
+    grown: &[Rect],
+    out: &mut NodeBitset,
+) {
+    let stays = match b.style.position {
+        Position::Fixed => true,
+        Position::Absolute => abs_fate(b, movers, grown) != AbsFate::Moves,
+        _ => false,
+    };
+    if stays {
+        if let Some(n) = b.node {
+            collect_dom_subtree_bits(doc, n, out);
+        }
+        return;
+    }
+    for c in &b.children {
+        collect_unmoved_bits(doc, c, movers, grown, out);
+    }
+}
+
 /// Whether `n` sits inside the document tree (a removed subtree does not).
 fn dom_connected(doc: &Document, n: NodeId) -> bool {
     let mut cur = Some(n);
@@ -3105,6 +3289,13 @@ fn collect_dom_subtree(doc: &Document, n: NodeId, out: &mut HashSet<NodeId>) {
     out.insert(n);
     for c in doc.children(n) {
         collect_dom_subtree(doc, *c, out);
+    }
+}
+
+fn collect_dom_subtree_bits(doc: &Document, n: NodeId, out: &mut NodeBitset) {
+    out.insert(n);
+    for c in doc.children(n) {
+        collect_dom_subtree_bits(doc, *c, out);
     }
 }
 
@@ -5024,7 +5215,14 @@ fn try_relayout_transform_only(
         let Some(ns) = styles.styles.get(&n) else { return false };
         let Some(old_box) = find_box(root, n) else { return false };
         let old = &old_box.style;
+        let prepatched = tree.prepatched_transforms.contains(&n);
         if old.transform == ns.transform && old.transform_origin == ns.transform_origin {
+            if prepatched && **old == **ns {
+                // The transform style was already patched onto the box before
+                // relayout; refresh the derived geometry in place.
+                changed.insert(n, ns.clone());
+                continue;
+            }
             return false;
         }
         let mut normalized = (**old).clone();
@@ -5039,6 +5237,151 @@ fn try_relayout_transform_only(
     if changed.is_empty() {
         return false;
     }
+    fn simple_transform_subtree(b: &LayoutBox) -> bool {
+        if b.pseudo.is_some() || matches!(b.kind, LayoutKind::Inline | LayoutKind::Text) {
+            return false;
+        }
+        b.children.iter().all(|c| simple_transform_subtree(c))
+    }
+    // Find the box path of every changed node and keep the fast path only for
+    // simple block subtrees: no pseudo, no inline fragments, one box per node.
+    let mut fast_paths: Vec<Vec<usize>> = Vec::with_capacity(changed.len());
+    let mut fast_ok = true;
+    {
+        let root = tree.root.as_ref().unwrap();
+        for n in changed.keys() {
+            let Some(path) = tree.box_paths.get(n).cloned() else {
+                fast_ok = false;
+                break;
+            };
+            let Some(b) = box_at(root, &path) else {
+                fast_ok = false;
+                break;
+            };
+            if !simple_transform_subtree(b) {
+                fast_ok = false;
+                break;
+            }
+            fast_paths.push(path);
+        }
+    }
+    if !fast_ok {
+        fn patch(b: &mut LayoutBox, changed: &HashMap<NodeId, Rc<ComputedStyle>>) {
+            if b.pseudo.is_none() {
+                if let Some(n) = b.node {
+                    if let Some(ns) = changed.get(&n) {
+                        b.style = ns.clone();
+                    }
+                }
+            }
+            for c in &mut b.children {
+                patch(c, changed);
+            }
+        }
+        patch(tree.root.as_mut().unwrap(), &changed);
+        // Row/cell caches hold old style copies; clear them so later appends
+        // see the new transform. They are rebuilt lazily, and the layout boxes
+        // above are unchanged by a transform.
+        tree.row_layouts.clear();
+        tree.cell_widths.clear();
+        tree.table_geometry.clear();
+        tree.last_changed_boxes.extend(changed.keys().copied());
+        tree.last_damage_full = true;
+        if prof_sub {
+            PROFILE_FINISH_TREE_SUPPRESS.with(|c| c.set(c.get() + 1));
+        }
+        finish_tree(tree, doc);
+        if prof_sub {
+            PROFILE_FINISH_TREE_SUPPRESS.with(|c| c.set(c.get().saturating_sub(1)));
+            if let Some(t) = sub_t {
+                add_layout_sub(5, t.elapsed().as_nanos() as u64);
+            }
+        }
+        tree.last_maps_full = true;
+        tree.layout_frames += 1;
+        tree.prepatched_transforms.clear();
+        return true;
+    }
+    fn overflow_subtree_max(
+        b: &LayoutBox,
+        parent_xf: Option<veyra_css::style::Transform2D>,
+        right: &mut f32,
+        bottom: &mut f32,
+    ) {
+        if b.style.position == Position::Fixed {
+            return;
+        }
+        let xf = match (parent_xf, box_transform(b)) {
+            (Some(p), Some(l)) => Some(p.multiply(&l)),
+            (p, l) => l.or(p),
+        };
+        let rect = match &xf {
+            Some(t) => transform_rect(b.rect, t),
+            None => b.rect,
+        };
+        *right = right.max(rect.right() + b.margin.right);
+        *bottom = bottom.max(rect.bottom() + b.margin.bottom);
+        if b.clip && b.tag != "html" && b.tag != "body" {
+            return;
+        }
+        for c in &b.children {
+            overflow_subtree_max(c, xf, right, bottom);
+        }
+    }
+    fn refresh_subtree_boxes(
+        b: &LayoutBox,
+        parent_xf: Option<veyra_css::style::Transform2D>,
+        boxes: &mut NodeMap<Rect>,
+    ) {
+        let xf = match (parent_xf, box_transform(b)) {
+            (Some(p), Some(l)) => Some(p.multiply(&l)),
+            (p, l) => l.or(p),
+        };
+        let rect = match &xf {
+            Some(t) => transform_rect(b.rect, t),
+            None => b.rect,
+        };
+        if let Some(n) = b.node {
+            if b.kind != LayoutKind::Text && b.pseudo.is_none() {
+                boxes.insert(n, rect);
+            }
+        }
+        for c in &b.children {
+            refresh_subtree_boxes(c, xf, boxes);
+        }
+    }
+    // Compute how much the old transformed subtrees contributed to document
+    // overflow, and whether an ancestor clips them out.
+    let mut old_max_r = 0.0f32;
+    let mut old_max_b = 0.0f32;
+    let mut path_data: Vec<(Vec<usize>, Option<veyra_css::style::Transform2D>, bool)> = Vec::with_capacity(fast_paths.len());
+    {
+        let root = tree.root.as_ref().unwrap();
+        for path in &fast_paths {
+            // Transform of the prefix before the dirty box, and whether an
+            // ancestor clips the subtree out of document overflow.
+            let mut pxf: Option<veyra_css::style::Transform2D> = None;
+            let mut pclipped = root.clip && root.tag != "html" && root.tag != "body";
+            let mut cur = root;
+            for &i in &path[..path.len().saturating_sub(1)] {
+                let Some(c) = cur.children.get(i) else { break };
+                cur = c;
+                pxf = match (pxf, box_transform(cur)) {
+                    (Some(p), Some(l)) => Some(p.multiply(&l)),
+                    (p, l) => l.or(p),
+                };
+                if cur.clip && cur.tag != "html" && cur.tag != "body" {
+                    pclipped = true;
+                }
+            }
+            if !pclipped {
+                if let Some(b) = box_at(root, path) {
+                    overflow_subtree_max(b, pxf, &mut old_max_r, &mut old_max_b);
+                }
+            }
+            path_data.push((path.clone(), pxf, pclipped));
+        }
+    }
     fn patch(b: &mut LayoutBox, changed: &HashMap<NodeId, Rc<ComputedStyle>>) {
         if b.pseudo.is_none() {
             if let Some(n) = b.node {
@@ -5052,32 +5395,60 @@ fn try_relayout_transform_only(
         }
     }
     patch(tree.root.as_mut().unwrap(), &changed);
-    // Row/cell caches hold old style copies; clear them so later appends see
-    // the new transform. They are rebuilt lazily, and the layout boxes above
-    // are unchanged by a transform.
     tree.row_layouts.clear();
     tree.cell_widths.clear();
     tree.table_geometry.clear();
     tree.last_changed_boxes.extend(changed.keys().copied());
     tree.last_damage_full = true;
-    if prof_sub {
-        PROFILE_FINISH_TREE_SUPPRESS.with(|c| c.set(c.get() + 1));
+    let text_ink = build_text_ink_dense(&tree.texts);
+    let mut new_max_r = 0.0f32;
+    let mut new_max_b = 0.0f32;
+    {
+        let root = tree.root.as_ref().unwrap();
+        for (path, pxf, pclipped) in &path_data {
+            if !*pclipped {
+                if let Some(b) = box_at(root, path) {
+                    overflow_subtree_max(b, *pxf, &mut new_max_r, &mut new_max_b);
+                }
+            }
+        }
     }
-    finish_tree(tree, doc);
+    let old_was_driver = (!path_data.is_empty() && path_data.iter().any(|(_, _, c)| !*c))
+        && (old_max_r >= tree.content_size.w - 0.01 || old_max_b >= tree.content_size.h - 0.01);
+    {
+        let root = tree.root.as_mut().unwrap();
+        for (path, pxf, _) in &path_data {
+            let Some(b) = box_at(root, path) else { continue };
+            refresh_subtree_boxes(b, *pxf, &mut tree.boxes);
+            for end in (0..=path.len()).rev() {
+                if let Some(ab) = box_at_mut(root, &path[..end]) {
+                    recompute_paint_box(ab, &text_ink);
+                }
+            }
+        }
+        if old_was_driver {
+            let mut content_w = root.rect.right();
+            let mut content_h = root.rect.bottom();
+            overflow_walk(root, &mut content_w, &mut content_h, None);
+            tree.content_size = Size::new(
+                content_w.max(tree.viewport.w),
+                content_h.max(tree.viewport.h),
+            );
+        } else {
+            tree.content_size = Size::new(
+                tree.content_size.w.max(new_max_r).max(tree.viewport.w),
+                tree.content_size.h.max(new_max_b).max(tree.viewport.h),
+            );
+        }
+    }
     if prof_sub {
-        PROFILE_FINISH_TREE_SUPPRESS.with(|c| c.set(c.get().saturating_sub(1)));
         if let Some(t) = sub_t {
             add_layout_sub(5, t.elapsed().as_nanos() as u64);
         }
     }
     tree.last_maps_full = true;
     tree.layout_frames += 1;
-    if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
-        eprintln!(
-            "[incremental] accepted: transform-only nodes={} (styles patched, finish_tree maps refreshed)",
-            changed.len()
-        );
-    }
+    tree.prepatched_transforms.clear();
     true
 }
 
@@ -5610,38 +5981,10 @@ fn try_patch_block_children(
         // chains instead of one heap Vec per child (400 allocations a patch
         // on a tall scroll container). Order within each child stays ascending.
         let child_count = candidate.children.len();
-        // Resolve a fragment start node to the direct candidate child that
-        // contains it, using only DOM parent links. The full grouping walk
-        // also probes `old_by_node` for each climbed node; this cheap
-        // check re-validates a cached assignment before reusing it.
-        let resolve_child_node = |start: NodeId| -> Option<NodeId> {
-            let mut n = start;
-            if n == node {
-                return None;
-            }
-            let mut guard = 0;
-            loop {
-                let p = doc.parent(n)?;
-                if p == node {
-                    return Some(n);
-                }
-                n = p;
-                guard += 1;
-                if guard > 64 {
-                    return None;
-                }
-            }
-        };
-        let resolve_text_child = |t: &TextFragment| -> Option<NodeId> {
-            let from_node = t.node.and_then(|n| {
-                let start = if doc.is_element(n) { n } else { doc.parent(n)? };
-                resolve_child_node(start)
-            });
-            from_node.or_else(|| t.owner.and_then(resolve_child_node))
-        };
-        let child_epoch = doc.child_epoch();
-        let shadow_epoch = doc.shadow_epoch();
-        let dom_children = doc.children(node);
+        // The plan key hashes the candidate's child nodes, each direct child's
+        // DOM subtree epoch, and the old fragment keys. A hit proves the
+        // grouping is unchanged without a per-fragment validation walk or
+        // keeping duplicate key arrays in the plan.
         let mut key_hash: u64 = 1469598103934665603;
         let mut mix = |v: u32| {
             key_hash ^= v as u64;
@@ -5650,7 +5993,12 @@ fn try_patch_block_children(
         mix(node.0);
         mix(child_count as u32);
         for c in &candidate.children {
-            mix(c.node.map_or(u32::MAX, |n| n.0));
+            if let Some(cn) = c.node {
+                mix(cn.0);
+                mix(doc.subtree_epoch(cn) as u32);
+            } else {
+                mix(u32::MAX);
+            }
         }
         mix(old_texts.len() as u32);
         for t in old_texts {
@@ -5664,124 +6012,106 @@ fn try_patch_block_children(
         let mut hit_idx: Option<usize> = None;
         for pi in 0..plans.len() {
             let plan = &plans[pi];
-            if plan.key_hash != key_hash
-                || plan.candidate != Some(node)
-                || plan.child_nodes.len() != child_count
-                || !plan
-                    .child_nodes
-                    .iter()
-                    .zip(candidate.children.iter())
-                    .all(|(n, c)| c.node == Some(*n))
-                || plan.text_keys.len() != old_texts.len()
-                || !plan
-                    .text_keys
-                    .iter()
-                    .zip(old_texts.iter())
-                    .all(|(k, t)| *k == (t.node, t.owner))
-                || plan.image_nodes.len() != old_images.len()
-                || !plan
-                    .image_nodes
-                    .iter()
-                    .zip(old_images.iter())
-                    .all(|(n, im)| *n == im.node)
+            if plan.key_hash == key_hash
+                && plan.candidate == Some(node)
+                && plan.child_count == child_count
             {
-                continue;
-            }
-            let mut valid = true;
-            let structure_same = plan.shadow_epoch == shadow_epoch
-                && plan.dom_children.as_slice() == dom_children
-                && plan.dom_child_epochs.len() == dom_children.len()
-                && dom_children
-                    .iter()
-                    .zip(&plan.dom_child_epochs)
-                    .all(|(n, e)| doc.subtree_epoch(*n) == *e);
-            if plan.child_epoch != child_epoch && !structure_same {
-                for (ti, t) in old_texts.iter().enumerate() {
-                    let cached = plan.text_child[ti];
-                    let same = match resolve_text_child(t) {
-                        Some(cn) => {
-                            cached != u32::MAX
-                                && plan.child_nodes.get(cached as usize) == Some(&cn)
-                        }
-                        None => cached == u32::MAX,
-                    };
-                    if !same {
-                        valid = false;
-                        break;
-                    }
-                }
-                if valid {
-                    for (ii, im) in old_images.iter().enumerate() {
-                        let cached = plan.image_child[ii];
-                        let same = match resolve_child_node(im.node) {
-                            Some(cn) => {
-                                cached != u32::MAX
-                                    && plan.child_nodes.get(cached as usize) == Some(&cn)
-                            }
-                            None => cached == u32::MAX,
-                        };
-                        if !same {
-                            valid = false;
-                            break;
-                        }
-                    }
-                }
-            }
-            if valid {
-                if !structure_same {
-                    let p = &mut plans[pi];
-                    p.shadow_epoch = shadow_epoch;
-                    p.dom_children = dom_children.to_vec();
-                    p.dom_child_epochs = dom_children
-                        .iter()
-                        .map(|n| doc.subtree_epoch(*n))
-                        .collect();
-                }
-                plans[pi].child_epoch = child_epoch;
                 hit_idx = Some(pi);
                 break;
             }
         }
-        let (text_head, text_next, image_head, image_next) = if let Some(pi) = hit_idx {
-            plans[pi].child_epoch = child_epoch;
-            PATCH_GROUP_SKIPS.with(|c| c.set(c.get() + 1));
-            (
-                plans[pi].text_head.clone(),
-                plans[pi].text_next.clone(),
-                plans[pi].image_head.clone(),
-                plans[pi].image_next.clone(),
-            )
-        } else {
-            let mut text_head = vec![usize::MAX; child_count];
-            let mut text_tail = vec![usize::MAX; child_count];
-            let mut text_next = vec![usize::MAX; old_texts.len()];
-            let mut text_child = vec![u32::MAX; old_texts.len()];
-            for (ti, t) in old_texts.iter().enumerate() {
-                // A text node is never a direct layout child; start its parent
-                // lookup one step higher to save a hash probe per fragment.
-                let idx = t
-                    .node
-                    .and_then(|n| {
-                        let start = if doc.is_element(n) { n } else { doc.parent(n)? };
-                        direct_child(start)
-                    })
-                    .or_else(|| t.owner.and_then(direct_child));
-                if let Some(i) = idx {
-                    let tail = text_tail[i];
-                    if tail == usize::MAX {
-                        text_head[i] = ti;
-                    } else {
-                        text_next[tail] = ti;
+        // Group old text/image runs under their direct child with index
+        // chains. The layout owner is the nearest inline ancestor, so for the
+        // common case (text directly under a block child) it resolves with one
+        // dense lookup and no DOM parent walk.
+        let fragment_child = |t: &TextFragment| -> Option<usize> {
+            if let Some(o) = t.owner {
+                if let Some(i) = old_child_index(o) {
+                    if doc.parent(o) == Some(node) {
+                        return Some(i);
                     }
-                    text_tail[i] = ti;
-                    text_child[ti] = i as u32;
-                    grouped_fragments += 1;
+                }
+                if let Some(i) = direct_child(o) {
+                    return Some(i);
                 }
             }
+            t.node.and_then(|n| {
+                let start = if doc.is_element(n) { n } else { doc.parent(n)? };
+                direct_child(start)
+            })
+        };
+        let (
+            runs_ok,
+            text_start,
+            text_end,
+            text_head,
+            text_next,
+            image_head,
+            image_next,
+        ): (
+            bool,
+            Rc<[u32]>,
+            Rc<[u32]>,
+            Rc<[usize]>,
+            Rc<[usize]>,
+            Rc<[usize]>,
+            Rc<[usize]>,
+        ) = if let Some(pi) = hit_idx {
+            PATCH_GROUP_SKIPS.with(|c| c.set(c.get() + 1));
+            (
+                plans[pi].runs_ok,
+                Rc::clone(&plans[pi].text_start),
+                Rc::clone(&plans[pi].text_end),
+                Rc::clone(&plans[pi].text_head),
+                Rc::clone(&plans[pi].text_next),
+                Rc::clone(&plans[pi].image_head),
+                Rc::clone(&plans[pi].image_next),
+            )
+        } else {
+            let mut text_start = vec![u32::MAX; child_count];
+            let mut text_end = vec![0u32; child_count];
+            let mut runs_ok = true;
+            let mut last_child: i32 = -1;
+            let mut last_ti: usize = 0;
+            for (ti, t) in old_texts.iter().enumerate() {
+                if let Some(i) = fragment_child(t) {
+                    if text_start[i] == u32::MAX {
+                        text_start[i] = ti as u32;
+                    } else if last_child != i as i32 {
+                        runs_ok = false;
+                    } else if ti != last_ti + 1 {
+                        runs_ok = false;
+                    }
+                    text_end[i] = ti as u32 + 1;
+                    last_child = i as i32;
+                    last_ti = ti;
+                    grouped_fragments += 1;
+                } else {
+                    last_child = -1;
+                }
+            }
+            let (text_head, text_next) = if runs_ok {
+                (Vec::new(), Vec::new())
+            } else {
+                let mut text_head = vec![usize::MAX; child_count];
+                let mut text_tail = vec![usize::MAX; child_count];
+                let mut text_next = vec![usize::MAX; old_texts.len()];
+                for (ti, t) in old_texts.iter().enumerate() {
+                    if let Some(i) = fragment_child(t) {
+                        let tail = text_tail[i];
+                        if tail == usize::MAX {
+                            text_head[i] = ti;
+                        } else {
+                            text_next[tail] = ti;
+                        }
+                        text_tail[i] = ti;
+                    }
+                }
+                (text_head, text_next)
+            };
             let mut image_head = vec![usize::MAX; child_count];
             let mut image_tail = vec![usize::MAX; child_count];
             let mut image_next = Vec::new();
-            let mut image_child = vec![u32::MAX; old_images.len()];
             if !old_images.is_empty() {
                 image_next = vec![usize::MAX; old_images.len()];
                 for (ii, im) in old_images.iter().enumerate() {
@@ -5793,36 +6123,41 @@ fn try_patch_block_children(
                             image_next[tail] = ii;
                         }
                         image_tail[i] = ii;
-                        image_child[ii] = i as u32;
                         grouped_fragments += 1;
                     }
                 }
             }
+            let text_start: Rc<[u32]> = Rc::from(text_start);
+            let text_end: Rc<[u32]> = Rc::from(text_end);
+            let text_head: Rc<[usize]> = Rc::from(text_head);
+            let text_next: Rc<[usize]> = Rc::from(text_next);
+            let image_head: Rc<[usize]> = Rc::from(image_head);
+            let image_next: Rc<[usize]> = Rc::from(image_next);
             plans.insert(
                 0,
                 FragmentGroupPlan {
                     candidate: Some(node),
-                    child_epoch,
-                    shadow_epoch,
-                    dom_children: dom_children.to_vec(),
-                    dom_child_epochs: dom_children
-                        .iter()
-                        .map(|n| doc.subtree_epoch(*n))
-                        .collect(),
                     key_hash,
-                    child_nodes: candidate.children.iter().map(|c| c.node.unwrap()).collect(),
-                    text_keys: old_texts.iter().map(|t| (t.node, t.owner)).collect(),
-                    image_nodes: old_images.iter().map(|im| im.node).collect(),
-                    text_child,
-                    image_child,
-                    text_head: text_head.clone(),
-                    text_next: text_next.clone(),
-                    image_head: image_head.clone(),
-                    image_next: image_next.clone(),
+                    child_count,
+                    runs_ok,
+                    text_start: Rc::clone(&text_start),
+                    text_end: Rc::clone(&text_end),
+                    text_head: Rc::clone(&text_head),
+                    text_next: Rc::clone(&text_next),
+                    image_head: Rc::clone(&image_head),
+                    image_next: Rc::clone(&image_next),
                 },
             );
             plans.truncate(8);
-            (text_head, text_next, image_head, image_next)
+            (
+                runs_ok,
+                text_start,
+                text_end,
+                text_head,
+                text_next,
+                image_head,
+                image_next,
+            )
         };
         let mut p_group_ns: u64 = 0;
         if prof {
@@ -5857,26 +6192,46 @@ fn try_patch_block_children(
         let mut child_shifts: Vec<f32> = Vec::with_capacity(rendered.len());
         let mut text_shifts: Vec<(usize, f32)> = Vec::new();
         let mut cursor_y = content.y;
+        let mut scroll_bottom = content.h;
         let mut fresh_boxes = 0u64;
         let mut comparisons = 0u64;
         let mut style_updates: Vec<(usize, Rc<ComputedStyle>)> = Vec::new();
+        // When the candidate's own style did not change and a child is not
+        // dirty, its cascade style is unchanged too. Skip one hash lookup per
+        // rendered child on the common childList patch.
+        let parent_style_same = Rc::ptr_eq(&candidate.style, new_style)
+            || *candidate.style == **new_style;
         for &cn in rendered {
-            let cs = styles.styles.get(&cn)?;
-            let reusable = old_child_index(cn).filter(|&i| {
-                if child_is_dirty(cn) {
-                    return false;
+            let old_i = old_child_index(cn);
+            let mut reusable: Option<usize> = None;
+            let mut looked_up: Option<Rc<ComputedStyle>> = None;
+            if let Some(i) = old_i {
+                if !child_is_dirty(cn) {
+                    if parent_style_same {
+                        reusable = Some(i);
+                    } else {
+                        let new_cs = styles.styles.get(&cn)?;
+                        let saved = &candidate.children[i].style;
+                        if Rc::ptr_eq(saved, new_cs) {
+                            reusable = Some(i);
+                        } else {
+                            STYLE_COMPARISONS.with(|c| c.set(c.get() + 1));
+                            comparisons += 1;
+                            if **saved == **new_cs {
+                                reusable = Some(i);
+                                looked_up = Some(new_cs.clone());
+                            }
+                        }
+                    }
                 }
-                // The box keeps the last layout's immutable style. A parent
-                // dirty root can subsume a restyled child, so still check the
-                // value when the cascade supplies a different handle.
-                let saved = &candidate.children[i].style;
-                if Rc::ptr_eq(saved, cs) {
-                    return true;
-                }
-                STYLE_COMPARISONS.with(|c| c.set(c.get() + 1));
-                comparisons += 1;
-                **saved == **cs
-            });
+            }
+            let cs: &Rc<ComputedStyle> = if let Some(c) = looked_up.as_ref() {
+                c
+            } else if let Some(i) = reusable {
+                &candidate.children[i].style
+            } else {
+                styles.styles.get(&cn)?
+            };
             if let Some(i) = reusable {
                 let old_ch = &candidate.children[i];
                 let dy = cursor_y - old_ch.rect.y;
@@ -5891,14 +6246,30 @@ fn try_patch_block_children(
                     // pointer instead of walking the whole style again.
                     style_updates.push((new_children.len(), cs.clone()));
                 }
-                let mut ti = text_head[i];
-                while ti != usize::MAX {
-                    let ei = engine.texts.len();
-                    engine.texts.push(Rc::clone(&old_texts[ti]));
-                    if dy.abs() > 1e-6 {
-                        text_shifts.push((ei, dy));
+                if runs_ok {
+                    let s = text_start[i] as usize;
+                    let e = text_end[i] as usize;
+                    if s < e {
+                        if dy.abs() > 1e-6 {
+                            for t in &old_texts[s..e] {
+                                let ei = engine.texts.len();
+                                engine.texts.push(Rc::clone(t));
+                                text_shifts.push((ei, dy));
+                            }
+                        } else {
+                            engine.texts.extend_from_slice(&old_texts[s..e]);
+                        }
                     }
-                    ti = text_next[ti];
+                } else {
+                    let mut ti = text_head[i];
+                    while ti != usize::MAX {
+                        let ei = engine.texts.len();
+                        engine.texts.push(Rc::clone(&old_texts[ti]));
+                        if dy.abs() > 1e-6 {
+                            text_shifts.push((ei, dy));
+                        }
+                        ti = text_next[ti];
+                    }
                 }
                 let mut ii = image_head[i];
                 while ii != usize::MAX {
@@ -5910,6 +6281,7 @@ fn try_patch_block_children(
                     ii = image_next[ii];
                 }
                 cursor_y = b.rect.bottom() + dy + b.margin.bottom;
+                scroll_bottom = scroll_bottom.max(cursor_y - content.y);
                 new_children.push(b);
             } else {
                 if cs.display != Display::Block
@@ -5967,6 +6339,7 @@ fn try_patch_block_children(
                     }
                 }
                 cursor_y = b.rect.bottom() + b.margin.bottom;
+                scroll_bottom = scroll_bottom.max(cursor_y - content.y);
                 fresh_boxes += count_layout_boxes(&b);
                 STYLE_SNAPSHOTS.with(|c| c.set(c.get() + 1));
                 new_children.push(ChildBox::new(b));
@@ -5978,13 +6351,7 @@ fn try_patch_block_children(
         new_box.padding = new_padding;
         new_box.content = content;
         new_box.children = new_children;
-        new_box.scroll_size = Size::new(content.w, content.h);
-        for (i, c) in new_box.children.iter().enumerate() {
-            let sdy = child_shifts.get(i).copied().unwrap_or(0.0);
-            new_box.scroll_size.h =
-                new_box.scroll_size.h.max(c.rect.bottom() + sdy + c.margin.bottom - content.y);
-        }
-        new_box.scroll_size.h = new_box.scroll_size.h.max(content.h);
+        new_box.scroll_size = Size::new(content.w, scroll_bottom.max(content.h));
         PATCH_GROUP_FRAGMENTS.with(|c| c.set(c.get() + grouped_fragments));
         PATCH_GROUP_CALLS.with(|c| c.set(c.get() + 1));
         // PATCH_GROUP_VECS stays zero: the chain arrays replace the old
@@ -6820,11 +7187,13 @@ fn relayout_subtree_single(
     let mut levels: Vec<(Vec<usize>, usize)> = Vec::new();
     // Filled below, after `heights`; declared here so the shift loop can use it.
     let mut grown: Vec<Rect> = Vec::new();
+    let mut shifted_movers: Vec<Rect> = Vec::new();
+    let mut shifted_grown: Vec<Rect> = Vec::new();
     // Boxes that ride along with the growth: the following siblings at each
-    // level, moved rigidly by `delta`. Nothing inside them can notice: no
-    // float reaches out of them, and no out-of-flow box is left anchored to a
-    // containing block whose bottom edge moved.
-    let mut shifted: Vec<Vec<usize>> = Vec::new();
+    // level, moved rigidly by `delta`. Each entry is a parent path and the
+    // first child index of the shifted suffix (one range per level instead of
+    // one path vector per shifted box).
+    let mut shifted: Vec<(Vec<usize>, usize)> = Vec::new();
     if !same_box {
         let mut cur = candidate_path.clone();
         loop {
@@ -6925,51 +7294,84 @@ fn relayout_subtree_single(
     }
     // The boxes whose bottom edge moves down by `delta`: the candidate itself
     // and each ancestor the loop above grows.
-    if let Some(b) = box_at(root, &candidate_path) {
-        grown.push(b.rect);
-    }
-    for p in &heights {
-        if let Some(b) = box_at(root, p) {
-            grown.push(b.rect);
-        }
-    }
-    // Every box the shift moves: the candidate and each following sibling at
-    // every level. An out-of-flow box is placed against one of these and moves
-    // with it, or against something that does not move and stays put.
-    let mut movers: Vec<Rect> = Vec::new();
-    if let Some(b) = box_at(root, &candidate_path) {
-        movers.push(b.rect);
-    }
+    let mut any_out_of_flow = false;
     for (parent_path, child_index) in &levels {
         let parent = box_at(root, parent_path).unwrap();
         for s in parent.children.iter().skip(child_index + 1) {
-            movers.push(s.rect);
-        }
-    }
-    for (parent_path, child_index) in &levels {
-        let parent = box_at(root, parent_path).unwrap();
-        for (i, s) in parent.children.iter().enumerate().skip(child_index + 1) {
-            if !rigid_shift_ok(s, &movers, &grown) {
-                decline!("a following sibling cannot be shifted rigidly");
+            if !rigid_shift_plain(s) {
+                any_out_of_flow = true;
+                break;
             }
             // `clear` would measure itself against the floats of the box that
             // just grew, which are only laid out inside its new box.
             if s.style.clear != Clear::None {
                 decline!("a following sibling has clearance");
             }
-            let mut p = parent_path.clone();
-            p.push(i);
-            shifted.push(p);
+        }
+        if any_out_of_flow {
+            break;
         }
     }
-    let mut shift_nodes: HashSet<NodeId> = HashSet::new();
-    let mut stay_nodes: HashSet<NodeId> = HashSet::new();
-    for p in &shifted {
-        if let Some(b) = box_at(root, p) {
-            if let Some(n) = b.node {
-                collect_dom_subtree(doc, n, &mut shift_nodes);
+    if !any_out_of_flow {
+        for (parent_path, child_index) in &levels {
+            let parent = box_at(root, parent_path).unwrap();
+            let start = child_index + 1;
+            if start < parent.children.len() {
+                shifted.push((parent_path.clone(), start));
             }
-            collect_unmoved(doc, b, &movers, &grown, &mut stay_nodes);
+        }
+    } else {
+        if let Some(b) = box_at(root, &candidate_path) {
+            grown.push(b.rect);
+        }
+        for p in &heights {
+            if let Some(b) = box_at(root, p) {
+                grown.push(b.rect);
+            }
+        }
+        // Every box the shift moves: the candidate and each following sibling
+        // at every level. An out-of-flow box is placed against one of these
+        // and moves with it, or against something that does not move and
+        // stays put.
+        let mut movers: Vec<Rect> = Vec::new();
+        if let Some(b) = box_at(root, &candidate_path) {
+            movers.push(b.rect);
+        }
+        for (parent_path, child_index) in &levels {
+            let parent = box_at(root, parent_path).unwrap();
+            for s in parent.children.iter().skip(child_index + 1) {
+                movers.push(s.rect);
+            }
+        }
+        for (parent_path, child_index) in &levels {
+            let parent = box_at(root, parent_path).unwrap();
+            for s in parent.children.iter().skip(child_index + 1) {
+                if !rigid_shift_ok(s, &movers, &grown) {
+                    decline!("a following sibling cannot be shifted rigidly");
+                }
+                if s.style.clear != Clear::None {
+                    decline!("a following sibling has clearance");
+                }
+            }
+            let start = child_index + 1;
+            if start < parent.children.len() {
+                shifted.push((parent_path.clone(), start));
+            }
+        }
+        shifted_movers = movers;
+        shifted_grown = grown;
+    }
+    let mut shift_nodes = NodeBitset::new();
+    let mut stay_nodes = NodeBitset::new();
+    for (parent_path, start) in &shifted {
+        let parent = box_at(root, parent_path).unwrap();
+        for b in parent.children.iter().skip(*start) {
+            if let Some(n) = b.node {
+                collect_dom_subtree_bits(doc, n, &mut shift_nodes);
+            }
+            if any_out_of_flow {
+                collect_unmoved_bits(doc, b, &shifted_movers, &shifted_grown, &mut stay_nodes);
+            }
         }
     }
     let has_deferred_shifts = patched_child_shifts
@@ -6999,13 +7401,27 @@ fn relayout_subtree_single(
         let old_box = box_at(tree.root.as_ref().unwrap(), &candidate_path).unwrap();
         copy_paint_bounds(old_box, &mut new_box);
     }
-    let try_incremental_maps = root_geom_ok
+    let simple_shift_patch = !same_box
+        && delta.abs() >= 1e-4
+        && heights.is_empty()
+        && !shifted.is_empty()
+        && !shift_nodes.is_empty()
+        && !any_out_of_flow
+        && !has_deferred_shifts
+        && patched_child_shifts.is_none()
+        && patched_style_updates.is_none()
+        && !absolute_candidate
+        && fixed_height
+        && stay_nodes.is_empty()
+        && !root_meet;
+    let try_incremental_maps = (root_geom_ok
         && !finish_unchanged
         && delta.abs() < 1e-4
         && heights.is_empty()
         && shifted.is_empty()
         && shift_nodes.is_empty()
-        && !tree.last_maps_dirty;
+        && !tree.last_maps_dirty)
+        || (simple_shift_patch && !tree.last_maps_dirty);
     if let Some(t) = analysis_t {
         add_layout_sub(12, t.elapsed().as_nanos() as u64);
     }
@@ -7041,6 +7457,10 @@ fn relayout_subtree_single(
         post_t = Some(Instant::now());
     }
     let inserted_paths = {
+        let old_box_ref = tree
+            .root
+            .as_ref()
+            .and_then(|r| box_at(r, &candidate_path));
         let mut path = candidate_path.clone();
         update_box_paths(
             &new_box,
@@ -7049,6 +7469,7 @@ fn relayout_subtree_single(
             &mut seen_nodes,
             &mut new_nodes,
             collect_new_nodes,
+            old_box_ref,
         )
     };
     if track_paint {
@@ -7104,9 +7525,11 @@ fn relayout_subtree_single(
             b.content.h = (b.content.h + delta).max(0.0);
         }
     }
-    for p in &shifted {
-        if let Some(b) = box_at_mut(root, p) {
-            shift_box_down(b, delta, &movers, &grown);
+    for (parent_path, start) in &shifted {
+        if let Some(parent) = box_at_mut(root, parent_path) {
+            for ch in parent.children.iter_mut().skip(*start) {
+                shift_box_down(ch, delta, &shifted_movers, &shifted_grown);
+            }
         }
     }
     if prof_post {
@@ -7114,9 +7537,9 @@ fn relayout_subtree_single(
         post_t = Some(Instant::now());
     }
     if track_paint {
-        for n in &shift_nodes {
-            tree.last_changed_boxes.insert(*n);
-            tree.last_changed_texts.insert(*n);
+        for n in shift_nodes.iter() {
+            tree.last_changed_boxes.insert(n);
+            tree.last_changed_texts.insert(n);
         }
         let mut extra = Vec::new();
         if let Some(r) = tree.root.as_ref() {
@@ -7203,13 +7626,11 @@ fn relayout_subtree_single(
         PATCH_TEXT_SHIFT_FRAGMENTS.with(|c| c.set(c.get() + tree.texts.len() as u64));
     } else {
         PATCH_TEXT_SHIFT_SCANS.with(|c| c.set(c.get() + 1));
-        let shift_bits = NodeBitset::from_set(&shift_nodes);
-        let stay_bits = NodeBitset::from_set(&stay_nodes);
         for t in tree.texts.iter_mut() {
-            let moves = t.node.is_some_and(|n| shift_bits.contains(n))
-                || t.owner.is_some_and(|n| shift_bits.contains(n));
-            let stays = t.node.is_some_and(|n| stay_bits.contains(n))
-                || t.owner.is_some_and(|n| stay_bits.contains(n));
+            let moves = t.node.is_some_and(|n| shift_nodes.contains(n))
+                || t.owner.is_some_and(|n| shift_nodes.contains(n));
+            let stays = t.node.is_some_and(|n| stay_nodes.contains(n))
+                || t.owner.is_some_and(|n| stay_nodes.contains(n));
             if moves && !stays {
                 let t = make_text_mut(t);
                 t.rect.y += delta;
@@ -7254,7 +7675,7 @@ fn relayout_subtree_single(
         }
     }
     for im in kept.iter_mut() {
-        if shift_nodes.contains(&im.node) && !stay_nodes.contains(&im.node) {
+        if shift_nodes.contains(im.node) && !stay_nodes.contains(im.node) {
             im.rect.y += delta;
         }
     }
@@ -7275,7 +7696,13 @@ fn relayout_subtree_single(
     let mut map_path = 0u8;
     if try_incremental_maps {
         let inc_t = prof_sub.then(Instant::now);
-        let inc_ok = finish_tree_text_incremental(tree, &candidate_path, &old_nodes, &new_nodes);
+        let inc_ok = finish_tree_text_incremental(
+            tree,
+            &candidate_path,
+            &old_nodes,
+            &new_nodes,
+            if simple_shift_patch { Some((&shift_nodes, delta)) } else { None },
+        );
         if let Some(t) = inc_t {
             add_layout_sub(7, t.elapsed().as_nanos() as u64);
         }
