@@ -1908,7 +1908,7 @@ impl Iterator for NodeBitsetIter<'_> {
             if self.bits != 0 {
                 let bit = self.bits.trailing_zeros() as usize;
                 self.bits &= self.bits - 1;
-                return Some(NodeId((self.word * 64 + bit) as u32));
+                return Some(NodeId(((self.word - 1) * 64 + bit) as u32));
             }
             if self.word >= self.words.len() {
                 return None;
