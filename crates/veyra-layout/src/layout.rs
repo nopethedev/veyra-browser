@@ -17,7 +17,7 @@ use veyra_css::style::{
 };
 use veyra_css::values::*;
 use veyra_css::{ComputedStyle, PseudoElement, StyleCtx, StyleEngine};
-use veyra_dom::{Document, NodeId, NodeType};
+use veyra_dom::{Document, NodeId, NodeMap, NodeSet, NodeType};
 
 use crate::font::{FontMetrics, FontSpec, ImageInfo, TextMeasure};
 
@@ -854,6 +854,9 @@ pub fn profile_guard(name: &'static str) -> Option<ProfGuard> {
 pub struct FragmentGroupPlan {
     candidate: Option<NodeId>,
     child_epoch: u64,
+    shadow_epoch: u64,
+    dom_children: Vec<NodeId>,
+    dom_child_epochs: Vec<u64>,
     key_hash: u64,
     child_nodes: Vec<NodeId>,
     text_keys: Vec<(Option<NodeId>, Option<NodeId>)>,
@@ -871,7 +874,7 @@ pub struct FragmentGroupPlan {
 /// hashed map it already uses.
 enum TextInk {
     Dense(Vec<Option<(f32, f32, Rect)>>),
-    Sparse(HashMap<NodeId, (f32, f32, Rect)>),
+    Sparse(NodeMap<(f32, f32, Rect)>),
 }
 
 impl TextInk {
@@ -902,7 +905,7 @@ fn build_text_ink_dense(texts: &[Rc<TextFragment>]) -> TextInk {
 }
 
 fn build_text_ink_sparse(texts: &[Rc<TextFragment>]) -> TextInk {
-    let mut map: HashMap<NodeId, (f32, f32, Rect)> = HashMap::with_capacity(texts.len());
+    let mut map: NodeMap<(f32, f32, Rect)> = NodeMap::with_capacity_and_hasher(texts.len(), Default::default());
     for t in texts {
         let Some(n) = t.owner.or(t.node) else { continue };
         let e = map.entry(n).or_insert((0.0, 0.0, t.rect));
@@ -918,22 +921,22 @@ pub struct LayoutTree {
     pub root: Option<LayoutBox>,
     pub texts: Vec<Rc<TextFragment>>,
     pub images: Vec<ImagePlacement>,
-    pub boxes: HashMap<NodeId, Rect>,
+    pub boxes: NodeMap<Rect>,
     /// Cached box-tree path for each laid-out DOM node. Kept in step with
     /// every box-tree mutation so a dirty node can go straight to its box.
-    pub box_paths: HashMap<NodeId, Vec<usize>>,
+    pub box_paths: NodeMap<Vec<usize>>,
     /// Nodes whose box or text changed in the last incremental layout; the
     /// damage diff only needs to compare these against the previous layout.
-    pub last_changed_boxes: HashSet<NodeId>,
-    pub last_changed_texts: HashSet<NodeId>,
-    pub last_changed_metrics: HashSet<NodeId>,
+    pub last_changed_boxes: NodeSet,
+    pub last_changed_texts: NodeSet,
+    pub last_changed_metrics: NodeSet,
     pub last_maps_full: bool,
     /// Set when an incremental path changed rows/cells in a way it does not
     /// describe node by node; damage then compares the whole map.
     pub last_damage_full: bool,
-    pub metrics: HashMap<NodeId, ElementMetrics>,
+    pub metrics: NodeMap<ElementMetrics>,
     /// Used column and row sizes of each laid-out grid container.
-    pub grid_tracks: HashMap<NodeId, GridTracks>,
+    pub grid_tracks: NodeMap<GridTracks>,
     pub content_size: Size,
     pub viewport: Size,
     /// Table cell intrinsic widths kept across incremental reflows: keyed by
@@ -947,7 +950,7 @@ pub struct LayoutTree {
     pub row_layouts: HashMap<u64, RowLayoutEntry>,
     /// Column widths and border-grid facts of each table at its last layout,
     /// used to append rows without rebuilding the rows above them.
-    pub table_geometry: HashMap<NodeId, TableGeometry>,
+    pub table_geometry: NodeMap<TableGeometry>,
     /// Line-break plans for plain single-text-node paragraphs, kept across
     /// incremental reflows. Keyed by the paragraph text, the text style and
     /// the available width; the plan stores only token placement relative to
@@ -1542,7 +1545,7 @@ fn layout_document_pass(
 ) -> LayoutTree {
     let mut cell_widths: HashMap<u64, CellWidthEntry> = HashMap::new();
     let mut row_layouts: HashMap<u64, RowLayoutEntry> = HashMap::new();
-    let mut table_geometry: HashMap<NodeId, TableGeometry> = HashMap::new();
+    let mut table_geometry: NodeMap<TableGeometry> = NodeMap::default();
     let mut line_cache: HashMap<LinePlanKey, LinePlan> = HashMap::new();
     let mut engine = Engine {
         doc,
@@ -1585,7 +1588,7 @@ fn layout_document_pass(
         icb_w: viewport.w,
         debug_grid: std::env::var_os("VEYRA_DEBUG_GRID").is_some(),
         pending_subgrid: None,
-        grid_tracks_out: HashMap::new(),
+        grid_tracks_out: NodeMap::default(),
         subgrid_row_results: HashMap::new(),
         scroll,
         anchors: anchors.clone(),
@@ -1686,7 +1689,9 @@ fn finish_root_geometry_eq(a: &LayoutBox, b: &LayoutBox) -> bool {
 fn finish_geometry_eq(a: &LayoutBox, b: &LayoutBox) -> bool {
     finish_root_geometry_eq(a, b)
         && a.children.len() == b.children.len()
-        && a.children.iter().zip(&b.children).all(|(x, y)| finish_geometry_eq(x, y))
+        && a.children.iter().zip(&b.children).all(|(x, y)| {
+            Rc::ptr_eq(&x.0, &y.0) || finish_geometry_eq(x, y)
+        })
 }
 
 fn copy_paint_bounds(old: &LayoutBox, new: &mut LayoutBox) {
@@ -1721,6 +1726,27 @@ fn finish_texts_eq(
     old_nodes: &NodeBitset,
     new_texts: &[Rc<TextFragment>],
 ) -> bool {
+    // When the replacement list is the same shared fragments in the same
+    // order, the text extents are equal without building or sorting keys.
+    let mut old_iter = tree.texts.iter().filter(|t| {
+        t.node.is_some_and(|n| old_nodes.contains(n))
+            || t.owner.is_some_and(|n| old_nodes.contains(n))
+    });
+    let mut new_iter = new_texts.iter();
+    let mut same_handles = true;
+    loop {
+        match (old_iter.next(), new_iter.next()) {
+            (None, None) => break,
+            (Some(a), Some(b)) if Rc::ptr_eq(a, b) => {}
+            _ => {
+                same_handles = false;
+                break;
+            }
+        }
+    }
+    if same_handles {
+        return true;
+    }
     let mut old: Vec<_> = tree
         .texts
         .iter()
@@ -1770,7 +1796,7 @@ fn metrics_return_extent(b: &LayoutBox, m: &ElementMetrics) -> (f32, f32) {
 fn box_metrics_recompute(
     b: &LayoutBox,
     text_ink: &TextInk,
-    metrics: &HashMap<NodeId, ElementMetrics>,
+    metrics: &NodeMap<ElementMetrics>,
 ) -> Option<ElementMetrics> {
     if b.pseudo.is_some() || b.kind == LayoutKind::Text {
         return None;
@@ -1978,13 +2004,13 @@ impl NodeBitset {
 fn walk_new_row(
     b: &mut LayoutBox,
     text_ink: &TextInk,
-    boxes: &mut HashMap<NodeId, Rect>,
-    metrics: &mut HashMap<NodeId, ElementMetrics>,
-    generated: &mut HashMap<NodeId, Rect>,
-    inline_nodes: &mut HashSet<NodeId>,
+    boxes: &mut NodeMap<Rect>,
+    metrics: &mut NodeMap<ElementMetrics>,
+    generated: &mut NodeMap<Rect>,
+    inline_nodes: &mut NodeSet,
     detached: &mut Vec<(Rect, f32, f32)>,
     check_shape: bool,
-    mut changed: Option<&mut HashSet<NodeId>>,
+    mut changed: Option<&mut NodeSet>,
     mut walked: Option<&mut NodeBitset>,
 ) -> Option<(f32, f32, Rect)> {
     if check_shape {
@@ -2243,8 +2269,8 @@ fn finish_tree_text_incremental(
         let Some(candidate) = box_at_mut(&mut root, candidate_path) else {
             return false;
         };
-        let mut generated: HashMap<NodeId, Rect> = HashMap::new();
-        let mut inline_nodes: HashSet<NodeId> = HashSet::new();
+        let mut generated: NodeMap<Rect> = NodeMap::default();
+        let mut inline_nodes: NodeSet = NodeSet::default();
         let mut detached: Vec<(Rect, f32, f32)> = Vec::new();
         drop(g_remove);
         let g_walk = FtSubGuard::new(ft_prof, 6);
@@ -2406,8 +2432,8 @@ fn finish_tree_table_append(
             tree.boxes.remove(n);
             tree.metrics.remove(n);
         }
-        let mut generated: HashMap<NodeId, Rect> = HashMap::new();
-        let mut inline_nodes: HashSet<NodeId> = HashSet::new();
+        let mut generated: NodeMap<Rect> = NodeMap::default();
+        let mut inline_nodes: NodeSet = NodeSet::default();
         let mut detached: Vec<(Rect, f32, f32)> = Vec::new();
         for i in rows_start..total_rows {
             let mut rp = info.table_path.clone();
@@ -2536,10 +2562,10 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
     fn walk(
         b: &mut LayoutBox,
         text_ink: &TextInk,
-        boxes: &mut HashMap<NodeId, Rect>,
-        generated: &mut HashMap<NodeId, Rect>,
-        own_inline: &mut HashSet<NodeId>,
-        out: &mut HashMap<NodeId, ElementMetrics>,
+        boxes: &mut NodeMap<Rect>,
+        generated: &mut NodeMap<Rect>,
+        own_inline: &mut NodeSet,
+        out: &mut NodeMap<ElementMetrics>,
         detached: &mut Vec<(Rect, f32, f32)>,
         boxes_xf: Option<veyra_css::style::Transform2D>,
         boxes_active: bool,
@@ -2547,7 +2573,7 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
         ovf_active: bool,
         content_w: &mut f32,
         content_h: &mut f32,
-        grid_tracks: &mut HashMap<NodeId, GridTracks>,
+        grid_tracks: &mut NodeMap<GridTracks>,
         counters: &mut (u64, u64),
     ) -> (f32, f32, Rect) {
         let local_tf = box_transform(b);
@@ -2704,14 +2730,14 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
     if tree.root.is_none() {
         return;
     }
-    let mut boxes: HashMap<NodeId, Rect> = std::mem::take(&mut tree.boxes);
+    let mut boxes: NodeMap<Rect> = std::mem::take(&mut tree.boxes);
     boxes.clear();
-    let mut generated: HashMap<NodeId, Rect> = HashMap::new();
-    let mut own_inline: HashSet<NodeId> = HashSet::new();
-    let mut metrics: HashMap<NodeId, ElementMetrics> = std::mem::take(&mut tree.metrics);
+    let mut generated: NodeMap<Rect> = NodeMap::default();
+    let mut own_inline: NodeSet = NodeSet::default();
+    let mut metrics: NodeMap<ElementMetrics> = std::mem::take(&mut tree.metrics);
     metrics.clear();
     let mut detached: Vec<(Rect, f32, f32)> = Vec::new();
-    let mut grid_tracks: HashMap<NodeId, GridTracks> = std::mem::take(&mut tree.grid_tracks);
+    let mut grid_tracks: NodeMap<GridTracks> = std::mem::take(&mut tree.grid_tracks);
     grid_tracks.clear();
     let Some(root) = tree.root.as_mut() else { return };
     let g_text = FtSubGuard::new(ft_prof, 0);
@@ -2760,7 +2786,7 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
             generated_only.insert(node);
         }
     }
-    let mut groups: HashMap<NodeId, Rect> = HashMap::new();
+    let mut groups: NodeMap<Rect> = NodeMap::default();
     for (node, rect) in &boxes {
         let Some(parent) = doc.parent(*node) else { continue };
         if matches!(doc.tag_name(parent), "tbody" | "thead" | "tfoot")
@@ -2789,7 +2815,7 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
     }
 }
 
-fn fill_paint_bounds(b: &mut LayoutBox, ink: &HashMap<NodeId, Rect>) -> Rect {
+fn fill_paint_bounds(b: &mut LayoutBox, ink: &NodeMap<Rect>) -> Rect {
     let mut r = b.rect;
     if let Some(n) = b.node {
         if let Some(t) = ink.get(&n) {
@@ -2832,7 +2858,7 @@ pub fn take_box_path_stats() -> (u64, u64) {
 fn insert_box_paths(
     b: &LayoutBox,
     path: &mut Vec<usize>,
-    cache: &mut HashMap<NodeId, Vec<usize>>,
+    cache: &mut NodeMap<Vec<usize>>,
 ) {
     if let Some(n) = b.node {
         cache.entry(n).or_insert_with(|| path.clone());
@@ -2850,7 +2876,7 @@ fn insert_box_paths(
 fn update_box_paths(
     b: &LayoutBox,
     path: &mut Vec<usize>,
-    cache: &mut HashMap<NodeId, Vec<usize>>,
+    cache: &mut NodeMap<Vec<usize>>,
     seen: &mut NodeBitset,
     new_nodes: &mut NodeBitset,
     collect_new: bool,
@@ -2896,7 +2922,7 @@ fn rebuild_box_path_cache(tree: &mut LayoutTree) {
 
 fn box_path(
     _root: &LayoutBox,
-    cache: &HashMap<NodeId, Vec<usize>>,
+    cache: &NodeMap<Vec<usize>>,
     node: NodeId,
 ) -> Option<Vec<usize>> {
     BOX_PATH_STATS.with(|c| {
@@ -3348,7 +3374,7 @@ pub fn relayout_subtree(
 fn dirty_has_new_table_row(
     doc: &Document,
     root: Option<&LayoutBox>,
-    cache: &HashMap<NodeId, Vec<usize>>,
+    cache: &NodeMap<Vec<usize>>,
     dirty: &[NodeId],
 ) -> bool {
     let Some(root) = root else { return false };
@@ -3563,7 +3589,7 @@ fn try_relayout_table_append(
             icb_w: viewport.w,
             debug_grid: false,
             pending_subgrid: None,
-        grid_tracks_out: HashMap::new(),
+        grid_tracks_out: NodeMap::default(),
             subgrid_row_results: HashMap::new(),
             scroll: Point::new(0.0, 0.0),
             anchors: HashMap::new(),
@@ -4248,7 +4274,7 @@ fn try_relayout_table_columns_append(
             icb_w: viewport.w,
             debug_grid: false,
             pending_subgrid: None,
-        grid_tracks_out: HashMap::new(),
+        grid_tracks_out: NodeMap::default(),
             subgrid_row_results: HashMap::new(),
             scroll: Point::new(0.0, 0.0),
             anchors: HashMap::new(),
@@ -5614,6 +5640,8 @@ fn try_patch_block_children(
             from_node.or_else(|| t.owner.and_then(resolve_child_node))
         };
         let child_epoch = doc.child_epoch();
+        let shadow_epoch = doc.shadow_epoch();
+        let dom_children = doc.children(node);
         let mut key_hash: u64 = 1469598103934665603;
         let mut mix = |v: u32| {
             key_hash ^= v as u64;
@@ -5634,7 +5662,8 @@ fn try_patch_block_children(
             mix(im.node.0);
         }
         let mut hit_idx: Option<usize> = None;
-        for (pi, plan) in plans.iter().enumerate() {
+        for pi in 0..plans.len() {
+            let plan = &plans[pi];
             if plan.key_hash != key_hash
                 || plan.candidate != Some(node)
                 || plan.child_nodes.len() != child_count
@@ -5659,7 +5688,14 @@ fn try_patch_block_children(
                 continue;
             }
             let mut valid = true;
-            if plan.child_epoch != child_epoch {
+            let structure_same = plan.shadow_epoch == shadow_epoch
+                && plan.dom_children.as_slice() == dom_children
+                && plan.dom_child_epochs.len() == dom_children.len()
+                && dom_children
+                    .iter()
+                    .zip(&plan.dom_child_epochs)
+                    .all(|(n, e)| doc.subtree_epoch(*n) == *e);
+            if plan.child_epoch != child_epoch && !structure_same {
                 for (ti, t) in old_texts.iter().enumerate() {
                     let cached = plan.text_child[ti];
                     let same = match resolve_text_child(t) {
@@ -5692,6 +5728,16 @@ fn try_patch_block_children(
                 }
             }
             if valid {
+                if !structure_same {
+                    let p = &mut plans[pi];
+                    p.shadow_epoch = shadow_epoch;
+                    p.dom_children = dom_children.to_vec();
+                    p.dom_child_epochs = dom_children
+                        .iter()
+                        .map(|n| doc.subtree_epoch(*n))
+                        .collect();
+                }
+                plans[pi].child_epoch = child_epoch;
                 hit_idx = Some(pi);
                 break;
             }
@@ -5757,6 +5803,12 @@ fn try_patch_block_children(
                 FragmentGroupPlan {
                     candidate: Some(node),
                     child_epoch,
+                    shadow_epoch,
+                    dom_children: dom_children.to_vec(),
+                    dom_child_epochs: dom_children
+                        .iter()
+                        .map(|n| doc.subtree_epoch(*n))
+                        .collect(),
                     key_hash,
                     child_nodes: candidate.children.iter().map(|c| c.node.unwrap()).collect(),
                     text_keys: old_texts.iter().map(|t| (t.node, t.owner)).collect(),
@@ -6424,7 +6476,7 @@ fn relayout_subtree_single(
         icb_w: viewport.w,
         debug_grid: false,
         pending_subgrid: None,
-        grid_tracks_out: HashMap::new(),
+        grid_tracks_out: NodeMap::default(),
         subgrid_row_results: HashMap::new(),
         scroll: Point::new(0.0, 0.0),
         anchors: HashMap::new(),
@@ -7310,9 +7362,9 @@ fn relayout_subtree_single(
 /// size is computed separately, from every box).
 fn collect_metrics(
     b: &LayoutBox,
-    text_bounds: &HashMap<NodeId, (f32, f32)>,
+    text_bounds: &NodeMap<(f32, f32)>,
     detached: &mut Vec<(Rect, f32, f32)>,
-    out: &mut HashMap<NodeId, ElementMetrics>,
+    out: &mut NodeMap<ElementMetrics>,
 ) -> (f32, f32) {
     let pad = b.padding_box();
     // A box's scrollable area starts at its own padding box; only content that
@@ -7416,8 +7468,8 @@ fn transform_rect(r: Rect, t: &veyra_css::style::Transform2D) -> Rect {
 
 fn collect_boxes(
     b: &LayoutBox,
-    own: &mut HashMap<NodeId, (Rect, LayoutKind)>,
-    generated: &mut HashMap<NodeId, Rect>,
+    own: &mut NodeMap<(Rect, LayoutKind)>,
+    generated: &mut NodeMap<Rect>,
 ) {
     collect_boxes_xf(b, own, generated, None);
 }
@@ -7428,8 +7480,8 @@ fn collect_boxes(
 /// `translateX(-100%)` measures at x = -320, not at its layout position.
 fn collect_boxes_xf(
     b: &LayoutBox,
-    own: &mut HashMap<NodeId, (Rect, LayoutKind)>,
-    generated: &mut HashMap<NodeId, Rect>,
+    own: &mut NodeMap<(Rect, LayoutKind)>,
+    generated: &mut NodeMap<Rect>,
     xf: Option<veyra_css::style::Transform2D>,
 ) {
     let xf = match (xf, box_transform(b)) {
@@ -7616,7 +7668,7 @@ struct Engine<'a> {
     cell_hits: u64,
     cell_misses: u64,
     row_layouts: &'a mut HashMap<u64, RowLayoutEntry>,
-    table_geometry: &'a mut HashMap<NodeId, TableGeometry>,
+    table_geometry: &'a mut NodeMap<TableGeometry>,
     row_hits: u64,
     row_misses: u64,
     /// Plain-paragraph line-break plans reused across reflows.
@@ -7638,7 +7690,7 @@ struct Engine<'a> {
     /// Shared parent tracks for the next `layout_element` call when that
     /// element is a `subgrid`; consumed once, like `suppress_auto_margins`.
     pending_subgrid: Option<SubgridCtx>,
-    grid_tracks_out: HashMap<NodeId, GridTracks>,
+    grid_tracks_out: NodeMap<GridTracks>,
     /// Row heights computed by subgrids with shared raw rows during the first
     /// measurement pass, so the parent can contribute them to its own rows.
     subgrid_row_results: HashMap<NodeId, Vec<f32>>,
@@ -10423,7 +10475,7 @@ impl<'a> Engine<'a> {
         &mut self,
         node: NodeId,
         baseline: f32,
-        cache: &mut HashMap<NodeId, (f32, f32)>,
+        cache: &mut NodeMap<(f32, f32)>,
     ) -> (f32, f32) {
         let (up, down) = match cache.get(&node) {
             Some(v) => *v,
@@ -10578,10 +10630,10 @@ impl<'a> Engine<'a> {
         // Element boxes the tokens imply (a `<br>`'s zero-width line box, an
         // inline element's generated icon). Filled while lines are built
         // because those boxes belong to the line the token landed on.
-        let mut unions: HashMap<NodeId, Rect> = HashMap::new();
+        let mut unions: NodeMap<Rect> = NodeMap::default();
         // Per inline element: rounded ascent + top padding/border, rounded
         // descent + bottom padding/border (see `inline_extent`).
-        let mut extents: HashMap<NodeId, (f32, f32)> = HashMap::new();
+        let mut extents: NodeMap<(f32, f32)> = NodeMap::default();
 
         if !hit_cached {
         if plain_key.is_some() {

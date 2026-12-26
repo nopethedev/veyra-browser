@@ -65,6 +65,8 @@ pub struct Node {
     pub source_line: u32,
     /// Set when the HTML parser inserts nodes; used by the inspector.
     pub generated: bool,
+    /// Version of child-list mutations inside this node's subtree.
+    subtree_epoch: u64,
 }
 
 impl Node {
@@ -130,6 +132,9 @@ pub struct Document {
     /// assignment. Layout caches keyed by child lists store this value and
     /// drop their entries when it changes.
     child_epoch: u64,
+    /// Bumped only on shadow-tree, slot and reset changes, which can change
+    /// child-derived lists without a direct local child-list mutation.
+    shadow_epoch: u64,
 }
 
 impl Document {
@@ -155,6 +160,7 @@ impl Document {
             attr_epochs: Default::default(),
             next_attr_epoch: 0,
             child_epoch: 0,
+            shadow_epoch: 0,
         };
         let root = doc.alloc(NodeType::Document);
         doc.root = root;
@@ -170,6 +176,7 @@ impl Document {
             attrs: Vec::new(),
             source_line: 0,
             generated: false,
+            subtree_epoch: 0,
         });
         id
     }
@@ -206,6 +213,19 @@ impl Document {
 
     fn bump_child_epoch(&mut self) {
         self.child_epoch = self.child_epoch.wrapping_add(1);
+        self.shadow_epoch = self.shadow_epoch.wrapping_add(1);
+    }
+
+    /// Records a child-list change at `parent` and every ancestor whose
+    /// subtree contains that list.
+    fn bump_child_epoch_at(&mut self, parent: NodeId) {
+        self.child_epoch = self.child_epoch.wrapping_add(1);
+        let mut cur = Some(parent);
+        while let Some(n) = cur {
+            let Some(node) = self.nodes.get_mut(n.index()) else { break };
+            node.subtree_epoch = node.subtree_epoch.wrapping_add(1);
+            cur = node.parent;
+        }
     }
 
     /// Changes whenever any node's child list, shadow tree or slot assignment
@@ -213,6 +233,16 @@ impl Document {
     /// a mismatch.
     pub fn child_epoch(&self) -> u64 {
         self.child_epoch
+    }
+
+    /// Version of child-list mutations inside `node`'s DOM subtree.
+    pub fn subtree_epoch(&self, node: NodeId) -> u64 {
+        self.node(node).map_or(0, |n| n.subtree_epoch)
+    }
+
+    /// Version of shadow-tree, slot and reset changes.
+    pub fn shadow_epoch(&self) -> u64 {
+        self.shadow_epoch
     }
 
     pub fn append(&mut self, parent: NodeId, child: NodeId) {
@@ -226,7 +256,7 @@ impl Document {
         if let Some(p) = self.node_mut(parent) {
             p.children.push(child);
         }
-        self.bump_child_epoch();
+        self.bump_child_epoch_at(parent);
         self.refresh_caches();
     }
 
@@ -247,7 +277,7 @@ impl Document {
                 None => p.children.push(child),
             }
         }
-        self.bump_child_epoch();
+        self.bump_child_epoch_at(parent);
         self.refresh_caches();
     }
 
@@ -260,7 +290,7 @@ impl Document {
             if let Some(n) = self.node_mut(node) {
                 n.parent = None;
             }
-            self.bump_child_epoch();
+            self.bump_child_epoch_at(p);
         }
     }
 
@@ -283,7 +313,7 @@ impl Document {
                 }
             }
         }
-        self.bump_child_epoch();
+        self.bump_child_epoch_at(parent);
         self.refresh_caches();
     }
 

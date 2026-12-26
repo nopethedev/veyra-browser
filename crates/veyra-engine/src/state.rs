@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use veyra_common::{Point, Rect, Size, Url};
 use veyra_css::StyleEngine;
-use veyra_dom::{Document, NodeId};
+use veyra_dom::{Document, NodeId, NodeMap, NodeSet};
 use veyra_js::value::PromiseData;
 use veyra_js::Value;
 use veyra_paint::{Image, ImageCache};
@@ -262,7 +262,7 @@ pub struct DomState {
     /// so the stylesheet link set has to be read again. The pump used to walk
     /// every element to recount links on every frame; this flag replaces it.
     pub css_links_dirty: bool,
-    pub boxes: HashMap<NodeId, Rect>,
+    pub boxes: NodeMap<Rect>,
     /// Used column and row track sizes of each grid container from layout.
     pub grid_tracks: HashMap<NodeId, (Vec<f32>, Vec<f32>)>,
     /// Per-owner text bounds, fragment count and content hash from the last
@@ -273,7 +273,7 @@ pub struct DomState {
     pub svg_boxes: HashMap<NodeId, Vec<veyra_paint::svg::SvgBox>>,
     /// Border box, borders and overflow extent per element, so
     /// `clientWidth`/`scrollWidth` answer from what layout actually produced.
-    pub metrics: HashMap<NodeId, veyra_layout::ElementMetrics>,
+    pub metrics: NodeMap<veyra_layout::ElementMetrics>,
     /// Font system for text measurement, shared with `Page` so a script that
     /// reads geometry can force a reflow the way a real browser does.
     pub fonts: Option<Rc<veyra_paint::FontSystem>>,
@@ -286,7 +286,7 @@ pub struct DomState {
     /// each time. Cleared whenever a pump rebuild replaces the painted layout.
     pub flush_tree: Option<(u64, veyra_layout::LayoutTree)>,
     /// Layout dirty roots added since the last synchronous geometry flush.
-    pub flush_dirty: HashSet<NodeId>,
+    pub flush_dirty: NodeSet,
     /// Nodes whose computed style changed only in transform/transform-origin
     /// since the last layout flush. Their layout boxes are unchanged; geometry
     /// reads apply the transform lazily unless a scroll extent needs it.
@@ -427,14 +427,14 @@ impl DomState {
     /// Geometry boxes from the live flush tree. The per-flush copy into
     /// `self.boxes` is gone; readers use the maintained tree directly and fall
     /// back to the old map only before the first layout exists.
-    pub(crate) fn layout_boxes(&self) -> &HashMap<NodeId, Rect> {
+    pub(crate) fn layout_boxes(&self) -> &NodeMap<Rect> {
         self.flush_tree
             .as_ref()
             .map(|(_, tree)| &tree.boxes)
             .unwrap_or(&self.boxes)
     }
 
-    pub(crate) fn layout_metrics(&self) -> &HashMap<NodeId, veyra_layout::ElementMetrics> {
+    pub(crate) fn layout_metrics(&self) -> &NodeMap<veyra_layout::ElementMetrics> {
         self.flush_tree
             .as_ref()
             .map(|(_, tree)| &tree.metrics)
@@ -521,15 +521,15 @@ impl DomState {
             restyle_snapshots_buf: Vec::new(),
             restyle_stack_buf: Vec::new(),
             css_links_dirty: false,
-            boxes: HashMap::new(),
+            boxes: NodeMap::default(),
             grid_tracks: HashMap::new(),
             text_owner_sigs: HashMap::new(),
             svg_boxes: HashMap::new(),
-            metrics: HashMap::new(),
+            metrics: NodeMap::default(),
             fonts: None,
             layout_key: None,
             flush_tree: None,
-            flush_dirty: HashSet::new(),
+            flush_dirty: NodeSet::default(),
             transform_dirty: HashSet::new(),
             quick_childlist_ok: true,
             quick_childlist_roots: HashSet::new(),

@@ -3120,8 +3120,8 @@ impl Page {
         let mut fixed_damage_patches = 0u64;
         let mut fixed_damage_rects = 0u64;
         let mut fixed_damage_full = 0u64;
-        let mut next_boxes: Option<HashMap<veyra_dom::NodeId, Rect>> = None;
-        let mut next_metrics: Option<HashMap<veyra_dom::NodeId, veyra_layout::ElementMetrics>> = None;
+        let mut next_boxes: Option<veyra_dom::NodeMap<Rect>> = None;
+        let mut next_metrics: Option<veyra_dom::NodeMap<veyra_layout::ElementMetrics>> = None;
         let mut fixed_boxes_cloned = 0u64;
         let mut fixed_dirty_roots = 0u64;
         let mut fixed_epoch_ops = 0u64;
