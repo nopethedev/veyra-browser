@@ -6842,3 +6842,9 @@ Parent `bd9756f0`. Added prof-only `full_style_ns` and `full_children_ns`
 `artifacts/youtube/r191/README.md`; style lookup is small, cost is spread in
 own-box work and recursion. No structural cut landed this round. Checksum
 held. Build passed; no gate (prof only).
+
+## r192 layout: child vec pre-reserve, no separation, reverted (2026-12-30)
+
+HEAD `e462ab01`. Pre-reserved `layout_flow` children/inline_items vecs; paired
+20 pairs median -0.347 ms, 10/20, p 1.0, spreads 17-25 ms; reverted. Shaped
+text cache not implemented. No code change.

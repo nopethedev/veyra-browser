@@ -1,0 +1,195 @@
+{
+  "block": 0,
+  "metric": "flush_ms",
+  "pairs": 20,
+  "rejected": 0,
+  "base": {
+    "bin": "/workspace/homes/d6c1495c7eef7f5306062a97/r182bin/geometry_bench",
+    "min": 17.886,
+    "median": 22.3925,
+    "max": 35.512,
+    "spread": 17.626
+  },
+  "branch": {
+    "bin": "/tmp/r192-geom",
+    "min": 16.854,
+    "median": 22.369,
+    "max": 42.281,
+    "spread": 25.427
+  },
+  "delta_paired": {
+    "min": -14.768999999999998,
+    "median": -0.3470000000000013,
+    "max": 11.331,
+    "spread": 26.099999999999998
+  },
+  "negative": 10,
+  "positive": 10,
+  "zero": 0,
+  "sign_test_p_two_sided": 1,
+  "rule_a_separated": false,
+  "rule_b_paired": false,
+  "larger_spread": 25.427,
+  "details": [
+    {
+      "pair": 1,
+      "base": 20.764,
+      "branch": 28.255,
+      "load": 0.1,
+      "skips": 47,
+      "style_skips": 84
+    },
+    {
+      "pair": 2,
+      "base": 21.709,
+      "branch": 19.203,
+      "load": 0.17,
+      "skips": 47,
+      "style_skips": 140
+    },
+    {
+      "pair": 3,
+      "base": 27.59,
+      "branch": 22.698,
+      "load": 0.17,
+      "skips": 47,
+      "style_skips": 56
+    },
+    {
+      "pair": 4,
+      "base": 25.131,
+      "branch": 23.06,
+      "load": 0.32,
+      "skips": 47,
+      "style_skips": 28
+    },
+    {
+      "pair": 5,
+      "base": 34.659,
+      "branch": 19.89,
+      "load": 0.37,
+      "skips": 47,
+      "style_skips": 112
+    },
+    {
+      "pair": 6,
+      "base": 18.37,
+      "branch": 19.247,
+      "load": 0.37,
+      "skips": 47,
+      "style_skips": 56
+    },
+    {
+      "pair": 7,
+      "base": 20.208,
+      "branch": 27.892,
+      "load": 0.42,
+      "skips": 47,
+      "style_skips": 56
+    },
+    {
+      "pair": 8,
+      "base": 34.83,
+      "branch": 24.946,
+      "load": 0.42,
+      "skips": 47,
+      "style_skips": 140
+    },
+    {
+      "pair": 9,
+      "base": 30.95,
+      "branch": 42.281,
+      "load": 0.47,
+      "skips": 47,
+      "style_skips": 28
+    },
+    {
+      "pair": 10,
+      "base": 35.512,
+      "branch": 34.625,
+      "load": 0.51,
+      "skips": 47,
+      "style_skips": 112
+    },
+    {
+      "pair": 11,
+      "base": 25.623,
+      "branch": 18.676,
+      "load": 0.51,
+      "skips": 47,
+      "style_skips": 140
+    },
+    {
+      "pair": 12,
+      "base": 18.944,
+      "branch": 23.478,
+      "load": 0.55,
+      "skips": 47,
+      "style_skips": 112
+    },
+    {
+      "pair": 13,
+      "base": 19.594,
+      "branch": 21.323,
+      "load": 0.55,
+      "skips": 47,
+      "style_skips": 140
+    },
+    {
+      "pair": 14,
+      "base": 19.404,
+      "branch": 19.52,
+      "load": 0.59,
+      "skips": 47,
+      "style_skips": 112
+    },
+    {
+      "pair": 15,
+      "base": 21.935,
+      "branch": 23.436,
+      "load": 0.59,
+      "skips": 47,
+      "style_skips": 56
+    },
+    {
+      "pair": 16,
+      "base": 18.248,
+      "branch": 21.364,
+      "load": 0.62,
+      "skips": 47,
+      "style_skips": 56
+    },
+    {
+      "pair": 17,
+      "base": 17.886,
+      "branch": 16.854,
+      "load": 0.62,
+      "skips": 47,
+      "style_skips": 56
+    },
+    {
+      "pair": 18,
+      "base": 23.799,
+      "branch": 25.026,
+      "load": 0.65,
+      "skips": 47,
+      "style_skips": 140
+    },
+    {
+      "pair": 19,
+      "base": 24.347,
+      "branch": 17.366,
+      "load": 0.65,
+      "skips": 47,
+      "style_skips": 84
+    },
+    {
+      "pair": 20,
+      "base": 22.85,
+      "branch": 22.04,
+      "load": 0.68,
+      "skips": 47,
+      "style_skips": 84
+    }
+  ]
+}
