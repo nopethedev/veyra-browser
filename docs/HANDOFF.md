@@ -6756,3 +6756,30 @@ merged; `main` stays `15aca54`. Checksum stays `345824525`.
   needs a node-to-text index or a persisted cache invalidated on shift/splice.
   Host drift needs interleaved best-of measurement; gate rule (a) needs quiet
   windows.
+
+## r184 layout: simple-shift bookkeeping cut reverted; no code landed (2026-12-30)
+
+Branch `r177-cut`, HEAD `7bc99387` (code identical to r182 `cf7713f5`). No
+new code commit; not pushed, not merged; `main` stays `15aca54`; checksum
+stays `345824525`.
+
+- **Cut tried, reverted:** replaced `last_changed_metrics: NodeSet` with the
+  dense `NodeBitset` so the ~45k mark inserts per fixture become bitset sets
+  and `page.rs` iterates the bitset. Checksum held. Interleaved best-of-5
+  profile: touched `ft_inc_remove` 0.555 -> 0.486 (−0.069), while untouched
+  phases moved −0.080 to +0.596 and run totals ranged 21-49 ms (host drift).
+  Paired vs r182 binary, 20 pairs: paired median −0.160 ms, 11/20, p 0.82.
+  No separation; reverted. The remove cost is the two HashMap updates per
+  shifted node (~400 nodes, 31 flushes), not the mark inserts.
+- **Text ink shape assessed, not landed:** a node-to-text index rebuilt at
+  block splice costs the same 800-fragment build; the real shape is a
+  persisted per-node ink cache relative to node box top/left (shift needs no
+  update, fresh/changed nodes and ancestors of changed text recompute).
+  Left for r185.
+- **No gate or full-gate rerun:** tree byte-identical to `7bc99387`; r182
+  gate (rule (b) 4/4, rule (a) quiet block 3 only: paired −4.801 ms, 30/0,
+  p 1.86e-9) and r182 full gates (cargo 941/0/1, conformance 155/155,
+  testsite 164/164, checksum 345824525, offline 9/9 each, live 4 runs clean)
+  still apply.
+- **Left:** persisted relative text-ink cache; dense/range shift for
+  `ft_inc_remove` simple-shift map updates.

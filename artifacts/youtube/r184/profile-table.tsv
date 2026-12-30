@@ -1,0 +1,14 @@
+phase	calls_per_run	before_ms	after_ms	delta_ms
+layout_finish_incr_ns	80 incremental finishes	2.046	2.664	+0.618
+ft_inc_text_ink_ns	80	0.565	0.752	+0.187
+ft_inc_walk_ns	80	0.434	0.729	+0.296
+ft_inc_remove_ns	80	0.555	0.486	-0.069
+ft_inc_metrics_ns	80	0.142	0.182	+0.041
+ft_inc_paint_ns	80	0.165	0.171	+0.006
+layout_children_ns	104 patch-group calls	3.282	3.202	-0.080
+fragment_group_ns	104	1.154	1.738	+0.585
+layout_post_swap_ns	162 single patches	1.096	1.692	+0.596
+layout_full_doc_ns	1	2.353	2.424	+0.071
+layout_ns	136 flushes	18.538	25.909	+7.371
+total_ns	136	21.144	29.585	+8.441
+layout_profiler_output_ns	680	4.148	5.035	+0.887
