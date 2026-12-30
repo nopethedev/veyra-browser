@@ -6908,3 +6908,11 @@ even ticks 166-231 ms because one dirty root (`comment .line` text+height)
 yields candidate `<html>` rebuilding 3941 boxes though only 3 nodes change.
 Next: narrow candidate walk to `.line`/`.body`/nearest flex ancestor instead
 of html. Tree unchanged (`e462ab01`).
+
+## r202 layout: candidate walk narrowed off html, declined on flex ancestor, reverted (2026-12-30)
+
+Stop walk at block-level flex/grid containers: even tick candidate becomes
+`.line` (1 box, delta -4) but is declined "an ancestor is not a plain block"
+(flex parent `.body`), fallback still 232-380 ms. Checksum held; reverted.
+Tree unchanged (`e462ab01`). Next: allow auto-height flex-column ancestor in
+that guard.
