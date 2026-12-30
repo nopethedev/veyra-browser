@@ -6875,3 +6875,11 @@ No code change; tree identical to `e462ab01`.
 Paired 30 pairs vs `e462ab01`: median +0.263 ms, 12/30, p 0.362, spreads
 13.6-15.9 ms; profile own-box 4.633 -> 4.865, recursion 6.788 -> 7.169. Batch
 reverted to `e462ab01` tree state; no gates run.
+
+## r198 layout: end-to-end measurement (2026-12-30)
+
+Offline bench 9 runs per fixture, load1 0.24-0.99, checks clean:
+watch_like_bench wall median 5623.8 ms (spread 2958), layout 2691 (48%),
+flush_layout 2300.5, paint 319 (6%); geometry_reads_bench wall 531.8, layout
+3 ms (0.6%), paint 2. Live watch/heavy runs timed out with no valid row.
+No code change; tree identical to `e462ab01`.
