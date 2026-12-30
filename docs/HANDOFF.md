@@ -6916,3 +6916,10 @@ Stop walk at block-level flex/grid containers: even tick candidate becomes
 (flex parent `.body`), fallback still 232-380 ms. Checksum held; reverted.
 Tree unchanged (`e462ab01`). Next: allow auto-height flex-column ancestor in
 that guard.
+
+## r203 layout: flex ancestor guard analysed, no code change (2026-12-30)
+
+Allowing auto-height flex column `.body` alone is unsafe: the walk then hits
+`.comment` (flex row, must not shift siblings in y) and `#comments` (flex
+column, used height fixed but style height auto). Needs direction-aware flex
+ancestor walk. No edit; tree unchanged (`e462ab01`).
