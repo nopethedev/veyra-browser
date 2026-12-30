@@ -6892,3 +6892,11 @@ layout 3276 (46.7% of wall; 15 incremental flushes 3007.4, full ~269), paint
 414 (5.9%), evloop 3010. Biggest addressable: the 15 scroll/subtree
 incremental layout flushes (~3.0 s). Next candidate: coalesce/skip
 scroll-driven flushes in the page geometry flush path. Tree unchanged.
+
+## r200 layout: dirty-root sort tried, no separation, reverted (2026-12-30)
+
+15 flushes are 15 script ticks; `Page::flush_layout` already dedupes/coalesces
+roots and drops descendants. Sorted roots by NodeId: checksum held; 5 runs
+flush_count 15, flush_layout 930-1087 ms, wall 2349-2677 (parent same session
+1107-1148, 2802-2817; r199 3007 was slow window); paired 20 pairs median
++0.546 ms, 7/20, p 0.263. Reverted; tree unchanged (`e462ab01`).
