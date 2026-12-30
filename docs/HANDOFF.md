@@ -6792,3 +6792,9 @@ code commit; not pushed, not merged; `main` stays `15aca54`; checksum
 `artifacts/youtube/r185/README.md`; the open blocker is filling fresh-row ink
 without a second 800-fragment pass. Tree identical, so r182 gate and full
 gates still apply. No speed claim.
+
+## r186 layout: profile ranking, no code change (2026-12-30)
+
+HEAD `7b4bee6c` (code `cf7713f5`). Top phases: layout_full_doc 2.132,
+layout_children 1.943, layout_other 1.936, layout_finish_incr 1.805,
+layout_finish_full 1.073 ms/fixture. No code change, no gate rerun.
