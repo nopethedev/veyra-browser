@@ -10309,9 +10309,8 @@ impl<'a> Engine<'a> {
         allow_bottom_escape: bool,
         bfc: bool,
     ) -> (Vec<LayoutBox>, f32, f32, f32) {
-        let child_hint = self.doc.children(node).len();
-        let mut children = Vec::with_capacity(child_hint);
-        let mut inline_items: Vec<NodeId> = Vec::with_capacity(child_hint);
+        let mut children = Vec::new();
+        let mut inline_items: Vec<NodeId> = Vec::new();
         // Bottom edge of the last in-flow border box.
         let mut y = content.y;
         // Margins pending between `y` and the next border box.
