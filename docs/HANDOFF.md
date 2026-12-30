@@ -6834,3 +6834,11 @@ only with `VEYRA_PROFILE_FLUSH`). Measured: layout_full_doc 2.27 ms mean, box
 tree layout 2.18 (96%), box paths 0.015, finish 0.07. First-load cost is one
 opaque box-tree layout loop; split inside `layout_element` next. Checksum
 held. Build passed; full gates not run (profiling only).
+
+## r191 layout: first-load layout_element split landed (2026-12-30)
+
+Parent `bd9756f0`. Added prof-only `full_style_ns` and `full_children_ns`
+(nested layout_element total) on the profile line. Geometry fixture: see
+`artifacts/youtube/r191/README.md`; style lookup is small, cost is spread in
+own-box work and recursion. No structural cut landed this round. Checksum
+held. Build passed; no gate (prof only).

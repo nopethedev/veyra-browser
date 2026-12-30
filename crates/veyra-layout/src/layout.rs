@@ -352,8 +352,9 @@ thread_local! {
     // Layout-subphase ns for the current flush. Indices follow LAYOUT_SUB_NAMES.
     static PROFILE_LAYOUT_SUB_NS: std::cell::Cell<[u64; 18]> = const { std::cell::Cell::new([0; 18]) };
     /// First-load sub-phases: 0 box-tree layout, 1 box-path cache, 2 full finish.
-    static PROFILE_FULL_DOC_SUB_NS: std::cell::Cell<[u64; 3]> = const { std::cell::Cell::new([0; 3]) };
+    static PROFILE_FULL_DOC_SUB_NS: std::cell::Cell<[u64; 5]> = const { std::cell::Cell::new([0; 5]) };
     static PROFILE_FULL_DOC_SUB_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PROFILE_IN_FULL_DOC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     // Nonzero while a caller already accounts for the nested finish_tree time.
     static PROFILE_FINISH_TREE_SUPPRESS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static PATCH_TEXT_SHIFT_SCANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -490,13 +491,45 @@ pub fn profile_layout_subphases() -> [u64; 18] {
     PROFILE_LAYOUT_SUB_NS.with(|c| c.get())
 }
 
-pub fn profile_full_doc_subphases() -> [u64; 3] {
+pub fn profile_full_doc_subphases() -> [u64; 5] {
     PROFILE_FULL_DOC_SUB_NS.with(|c| c.get())
 }
 
 pub fn reset_full_doc_subphases() {
-    PROFILE_FULL_DOC_SUB_NS.with(|c| c.set([0; 3]));
+    PROFILE_FULL_DOC_SUB_NS.with(|c| c.set([0; 5]));
     PROFILE_FULL_DOC_SUB_ON.with(|c| c.set(true));
+}
+
+/// Times each layout_element call during the first-load pass: total box-tree
+/// time and the part spent in nested layout_element calls (children).
+struct FullLayoutGuard {
+    start: Option<Instant>,
+    depth: u32,
+}
+
+impl FullLayoutGuard {
+    fn new(depth: u32) -> Self {
+        let start = PROFILE_IN_FULL_DOC
+            .with(|c| c.get())
+            .then(Instant::now);
+        Self { start, depth }
+    }
+}
+
+impl Drop for FullLayoutGuard {
+    fn drop(&mut self) {
+        if let Some(t) = self.start {
+            let ns = t.elapsed().as_nanos() as u64;
+            PROFILE_FULL_DOC_SUB_NS.with(|c| {
+                let mut a = c.get();
+                a[0] = a[0].saturating_add(ns);
+                if self.depth > 0 {
+                    a[4] = a[4].saturating_add(ns);
+                }
+                c.set(a);
+            });
+        }
+    }
 }
 
 fn profile_finish_sub_on() -> bool {
@@ -1693,6 +1726,7 @@ fn layout_document_pass(
     };
     let prof_full = PROFILE_FULL_DOC_SUB_ON.with(|c| c.get());
     PROFILE_FULL_DOC_SUB_ON.with(|c| c.set(false));
+    PROFILE_IN_FULL_DOC.with(|c| c.set(prof_full));
     let mut tree = LayoutTree {
         viewport,
         content_size: viewport,
@@ -1756,6 +1790,7 @@ fn layout_document_pass(
             a[2] = a[2].saturating_add(t.elapsed().as_nanos() as u64);
             c.set(a);
         });
+        PROFILE_IN_FULL_DOC.with(|c| c.set(false));
     }
     tree.cell_widths = cell_widths;
     tree.row_layouts = row_layouts;
@@ -9027,6 +9062,8 @@ impl<'a> Engine<'a> {
         depth: u32,
     ) -> LayoutBox {
         self.depth = self.depth.max(depth);
+        let _fl_guard = FullLayoutGuard::new(depth);
+        let _fl_style_t = PROFILE_IN_FULL_DOC.with(|c| c.get()).then(Instant::now);
         let style = if let Some(ov) = self.style_override.take() {
             ov
         } else {
@@ -9038,6 +9075,13 @@ impl<'a> Engine<'a> {
                 None => self.style_of(node),
             }
         };
+        if let Some(t) = _fl_style_t {
+            PROFILE_FULL_DOC_SUB_NS.with(|c| {
+                let mut a = c.get();
+                a[3] = a[3].saturating_add(t.elapsed().as_nanos() as u64);
+                c.set(a);
+            });
+        }
         let tag = self.doc.tag_name(node).to_string();
         let auto_margins_allowed = !std::mem::replace(&mut self.suppress_auto_margins, false);
         let pending_subgrid = self.pending_subgrid.take();
