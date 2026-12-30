@@ -6940,3 +6940,10 @@ watch_like 5+5 same window: branch flush 237.1 ms vs parent 1496.8, wall
 163/164 veyra, 164/164 chromium; only WebGL fails for lack of Vulkan ICD.
 Strict gate blocks 1-2: rule b passes, rule a fails (spreads 29.6 / 6.23 vs
 deltas 6.83 / 4.80). Blocks 3-4 and full gates remain.
+
+## r206 layout: watch paired gate partial, not ready (2026-12-30)
+
+Block 1: 24 pairs (time cap), both rules/metrics pass; flush delta -1056.7 ms,
+wall -2178.8 ms, 24/0 neg, p 1.2e-7. Block 2: 23 pairs, rule a FAIL (base
+spread 1613/3433 ms > delta 1437/2931 ms), rule b pass 23/0. Both blocks under
+30 pairs, spread >5 ms re-run needed, full gates not run. Not ready.
