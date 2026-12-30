@@ -6932,3 +6932,11 @@ only when child drives height), and absorbing grow/shrink min-height:0 flex
 item (#comments). Even ticks accept `.line` 1 box, flush 5-7 ms (was 166-380).
 Checksum 345824525; paint diff 0. Conformance/testsite blocked: no Chromium in
 this sandbox. Bench/gate next.
+
+## r205 layout: r204 validated: conformance 155/155, testsite 163/164 (WebGL env), bench win (2026-12-30)
+
+watch_like 5+5 same window: branch flush 237.1 ms vs parent 1496.8, wall
+1117.5 vs 3917.9, paint diff 0, errors 0. Conformance 155/155. Testsite
+163/164 veyra, 164/164 chromium; only WebGL fails for lack of Vulkan ICD.
+Strict gate blocks 1-2: rule b passes, rule a fails (spreads 29.6 / 6.23 vs
+deltas 6.83 / 4.80). Blocks 3-4 and full gates remain.
