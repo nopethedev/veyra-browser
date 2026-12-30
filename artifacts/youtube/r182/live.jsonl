@@ -1,0 +1,4 @@
+{"attempt": 1, "valid": true, "errors": 0, "paint_check_diff": 0, "settle_probe": "{\"settled\":true,\"watch\":true,\"meta\":true,\"metaText\":1226,\"recs\":4,\"elements\":3483}", "wall_ms": 82130.3}
+{"attempt": 2, "valid": true, "errors": 0, "paint_check_diff": 0, "settle_probe": "{\"settled\":true,\"watch\":true,\"meta\":true,\"metaText\":1226,\"recs\":4,\"elements\":3591}", "wall_ms": 72377.2}
+{"attempt": 3, "valid": false, "errors": 0, "paint_check_diff": 0, "settle_probe": "{\"settled\":true,\"watch\":true,\"meta\":true,\"metaText\":1226,\"recs\":3,\"elements\":3568}", "wall_ms": 77785.8}
+{"attempt": 4, "valid": true, "errors": 0, "paint_check_diff": 0, "settle_probe": "{\"settled\":true,\"watch\":true,\"meta\":true,\"metaText\":1226,\"recs\":4,\"elements\":3296}", "wall_ms": 73801.1}

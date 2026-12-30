@@ -6690,3 +6690,42 @@ stays `15aca54`.
   for rigidly shifted subtrees or a real text-ink cache is the next cut to
   try. Rule (a) needs base spreads under ~3 ms or more pairs. Older checksum
   comparisons against this branch need the side-specific checksum flag.
+
+## r182 layout: delta-shift rigid reused child rows (2026-12-30)
+
+Branch `r177-cut`, start `ebfe2759`. Unmerged, not pushed; `main` stays
+`15aca54`. Checksum stays `345824525`.
+
+- **Cut `70fe840a`.** Block patches record fresh child indices. In the
+  incremental finish, reused children that are plain in-flow block/text
+  subtrees keep their stored boxes, metrics and paint bounds shifted by their
+  row shift instead of being walked again; text ink is built only for nodes
+  that still need a walk. Targets the 46 remove/reinsert flushes and the 3
+  bursts where the old finish walked ~400 child rows each.
+- **Phase profile (best of 3 alternating runs, 680 flush samples each).**
+  `layout_finish_incr` 3.557 -> 2.744 ms (-0.813); `ft_inc_walk` 1.467 ->
+  0.629 (-0.838); `ft_inc_text_ink` 0.899 -> 0.727 (-0.172); `ft_inc_remove`
+  0.646 -> 0.841 (+0.194); `layout_post_swap` 1.811 -> 1.504 (-0.307);
+  `layout_children` 2.774 -> 2.893 (+0.120); `layout_ns` 22.080 -> 20.925
+  (-1.155); total_ns 25.518 -> 23.996 (-1.522). Host load 0.35 at the end.
+  Touched phase moves down 0.8 ms, below the 2.5 ms target; no separated
+  parent win: r181 vs r182 gate runs gave paired -0.360 ms (11/20, p 0.82) and
+  +0.024 ms (12/12, p 1.0) with 7-13 ms spreads. No speed claim for the cut.
+- **Gate vs `15aca54`** (30 clean pairs/block, load1 <= 1.3):
+  block 1 base 20.140 (spread 14.412), branch 15.224 (5.270), paired -5.905,
+  30/0, p 1.86e-9, (a) fail, (b) pass. Block 2 base 23.014 (28.878), branch
+  16.151 (9.896), paired -6.184, 30/0, (a) fail, (b) pass. Block 3 (quiet)
+  base 17.715 (1.350), branch 12.828 (0.975), paired -4.801, 30/0,
+  p 1.86e-9, (a) pass, (b) pass. Block 4 base 21.127 (15.129), branch 15.402
+  (19.500), paired -5.782, 29/1, p 5.77e-8, (a) fail, (b) pass. Both rules
+  pass 1 of 4 blocks; no overall pass.
+- **Full gates (`70fe840a`).** cargo test --workspace 941 passed / 0 failed /
+  1 ignored; conformance 155/155; testsite 164/164 both engines; checksum
+  345824525; offline 9/9 runs each fixture paint diff 0 errors 0 (27,611 and
+  24,039 boxes); live watch page 4 runs (3 recs 4, 1 recs 3), all errors 0,
+  paint diff 0, settled/watch/meta true.
+- **Left.** Remaining finish cost is old-node remove/mark (0.84 ms), text-ink
+  filter scan over 800 runs (0.73 ms), and walk on fresh rows (0.63 ms); a
+  node-to-text index or persisted ink cache invalidated on shift/splice is the
+  next shape. Rule (a) needs quiet windows; host spreads swing 5-29 ms under
+  load1 1.3.
