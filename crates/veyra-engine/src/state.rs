@@ -1441,7 +1441,7 @@ impl DomState {
                             {
                                 let mut normalized = (**old).clone();
                                 normalized.transform = new.transform.clone();
-                                normalized.transform_functions = new.transform_functions.clone();
+                                Rc::make_mut(&mut normalized.extras).transform_functions = new.transform_functions.clone();
                                 normalized.transform_origin = new.transform_origin;
                                 if normalized.same_layout(new) {
                                     transform_nodes.push(snap.node);

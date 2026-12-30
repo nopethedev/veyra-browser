@@ -5462,7 +5462,7 @@ fn try_relayout_transform_only(
         }
         let mut normalized = (**old).clone();
         normalized.transform = ns.transform;
-        normalized.transform_functions = ns.transform_functions.clone();
+        Rc::make_mut(&mut normalized.extras).transform_functions = ns.transform_functions.clone();
         normalized.transform_origin = ns.transform_origin;
         if normalized != **ns {
             return false;

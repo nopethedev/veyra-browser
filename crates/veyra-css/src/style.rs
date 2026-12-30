@@ -437,6 +437,10 @@ pub struct StyleExtras {
     pub mask_size: BackgroundSize,
     pub mask_position: (Length, Length),
     pub mask_repeat: BackgroundRepeat,
+    pub font_family: String,
+    pub container_name: String,
+    pub content: Option<String>,
+    pub transform_functions: Vec<TransformFunction>,
 }
 
 impl Default for StyleExtras {
@@ -498,6 +502,10 @@ impl Default for StyleExtras {
             mask_size: BackgroundSize::Auto,
             mask_position: (Length::percent(0.0), Length::percent(0.0)),
             mask_repeat: BackgroundRepeat::Repeat,
+            font_family: "DejaVu Sans".into(),
+            container_name: String::new(),
+            content: None,
+            transform_functions: Vec::new(),
         }
     }
 }
@@ -598,7 +606,6 @@ pub struct ComputedStyle {
 
     // Typography.
     pub color: Color,
-    pub font_family: String,
     pub font_size: f32,
     /// The used size is the `medium` keyword (the initial value or an
     /// inherited keyword), not an absolute length. Chromium resolves medium
@@ -617,7 +624,6 @@ pub struct ComputedStyle {
     pub container_type: ContainerType,
     /// `container-name` list, space separated. `@container name (...)` only
     /// matches an ancestor whose list contains `name`.
-    pub container_name: String,
     /// `contain: layout | content | strict`. Such a box has no baseline of its
     /// own, so an inline-level one aligns on its bottom margin edge.
     pub contain_layout: bool,
@@ -690,11 +696,9 @@ pub struct ComputedStyle {
     pub table_layout: TableLayout,
     pub visibility: Visibility,
     pub cursor: Cursor,
-    pub content: Option<String>,
     pub transform: Option<Transform2D>,
     /// Parsed transform function list matching `transform`, for additive
     /// composition (`composite: add/accumulate`).
-    pub transform_functions: Vec<TransformFunction>,
     pub transform_origin: (Length, Length),
     /// `animation-name` list. Entries are names, or `none` for a list slot
     /// that runs no animation. An empty list is the initial `none`.
@@ -989,7 +993,7 @@ pub fn apply_interpolated_property(out: &mut ComputedStyle, key: &str, from: &Co
                 (Some(a), None) => Some(lerp_transform(&a, &Transform2D::IDENTITY, t)),
                 _ => to.transform,
             };
-            out.transform_functions = if t <= 0.0 {
+            Rc::make_mut(&mut out.extras).transform_functions = if t <= 0.0 {
                 from.transform_functions.clone()
             } else if t >= 1.0 {
                 to.transform_functions.clone()
@@ -1154,7 +1158,7 @@ pub fn apply_composite_property(
                 op,
             );
             out.transform = transform_functions_matrix(&funcs);
-            out.transform_functions = funcs;
+            Rc::make_mut(&mut out.extras).transform_functions = funcs;
         }
         "color" => out.color = add_colors(base.color, declared.color),
         "background-color" => {
@@ -1273,7 +1277,33 @@ impl ComputedStyle {
     /// active link then repaints instead of re-running layout for the page.
     pub fn same_layout(&self, other: &ComputedStyle) -> bool {
         let mut c = other.clone();
-        c.extras = self.extras.clone();
+        let sx = &*self.extras;
+        let ex = Rc::make_mut(&mut c.extras);
+        ex.background_layers = sx.background_layers.clone();
+        ex.background_repeats = sx.background_repeats.clone();
+        ex.background_sizes = sx.background_sizes.clone();
+        ex.background_positions = sx.background_positions.clone();
+        ex.background_origins = sx.background_origins.clone();
+        ex.box_shadows = sx.box_shadows.clone();
+        ex.mask_image = sx.mask_image.clone();
+        ex.mask_size = sx.mask_size;
+        ex.mask_position = sx.mask_position;
+        ex.mask_repeat = sx.mask_repeat;
+        ex.transition_properties = sx.transition_properties.clone();
+        ex.transition_durations = sx.transition_durations.clone();
+        ex.transition_delays = sx.transition_delays.clone();
+        ex.transition_timings = sx.transition_timings.clone();
+        ex.animation_names = sx.animation_names.clone();
+        ex.animation_durations = sx.animation_durations.clone();
+        ex.animation_delays = sx.animation_delays.clone();
+        ex.animation_iteration_counts = sx.animation_iteration_counts.clone();
+        ex.animation_directions = sx.animation_directions.clone();
+        ex.animation_fill_modes = sx.animation_fill_modes.clone();
+        ex.animation_play_states = sx.animation_play_states.clone();
+        ex.animation_timings = sx.animation_timings.clone();
+        ex.animation_timelines = sx.animation_timelines.clone();
+        ex.animation_range_starts = sx.animation_range_starts.clone();
+        ex.animation_range_ends = sx.animation_range_ends.clone();
         c.color = self.color;
         c.border_color = self.border_color;
         c.border_radius = self.border_radius;
@@ -1285,6 +1315,7 @@ impl ComputedStyle {
         c.custom_properties = self.custom_properties.clone();
         c == *self
     }
+
 }
 
 impl ComputedStyle {
@@ -1354,7 +1385,6 @@ impl ComputedStyle {
             grid_row_start: GridPlacement::Auto,
             grid_row_end: GridPlacement::Auto,
             color: Color::rgb(0, 0, 0),
-            font_family: "DejaVu Sans".into(),
             font_size: 16.0,
             font_size_medium: true,
             font_size_medium_resolved: false,
@@ -1367,7 +1397,6 @@ impl ComputedStyle {
             line_height_unitless: false,
             dark_scheme: false,
             container_type: ContainerType::Normal,
-            container_name: String::new(),
             contain_layout: false,
             scrollbar_gutter_stable: false,
             letter_spacing: 0.0,
@@ -1399,9 +1428,7 @@ impl ComputedStyle {
             table_layout: TableLayout::Auto,
             visibility: Visibility::Visible,
             cursor: Cursor::Auto,
-            content: None,
             transform: None,
-            transform_functions: Vec::new(),
             transform_origin: (Length::percent(50.0), Length::percent(50.0)),
             custom_properties: std::rc::Rc::new(HashMap::new()),
             extras: StyleExtras::empty(),
@@ -1452,7 +1479,7 @@ impl ComputedStyle {
     pub fn inherit_base(parent: &ComputedStyle) -> ComputedStyle {
         let mut s = ComputedStyle::initial();
         s.color = parent.color;
-        s.font_family = parent.font_family.clone();
+        Rc::make_mut(&mut s.extras).font_family = parent.font_family.clone();
         s.font_size = parent.font_size;
         s.font_size_medium = parent.font_size_medium;
         s.font_size_medium_resolved = parent.font_size_medium_resolved;
@@ -2164,7 +2191,7 @@ impl ComputedStyle {
             "font-family" => {
                 let families: Vec<String> = split_commas(v).iter().map(|f| strip_quotes(f)).collect();
                 if !families.is_empty() {
-                    self.font_family = families.join(", ");
+                    Rc::make_mut(&mut self.extras).font_family = families.join(", ");
                 }
             }
             "font-weight" => {
@@ -2206,7 +2233,7 @@ impl ComputedStyle {
                 self.container_type = container_type_of(v);
             }
             "container-name" => {
-                self.container_name = if v.trim() == "none" { String::new() } else { v.to_string() };
+                Rc::make_mut(&mut self.extras).container_name = if v.trim() == "none" { String::new() } else { v.to_string() };
             }
             "contain" => {
                 self.contain_layout = v
@@ -2222,7 +2249,7 @@ impl ComputedStyle {
                 let left_is_type = matches!(left, "normal" | "size" | "inline-size");
                 self.container_type = container_type_of(right.unwrap_or(if left_is_type { left } else { "normal" }));
                 if !left_is_type && left != "none" {
-                    self.container_name = left.to_string();
+                    Rc::make_mut(&mut self.extras).container_name = left.to_string();
                 }
             }
             "line-height" => {
@@ -2654,18 +2681,18 @@ impl ComputedStyle {
             "grid-row-end" => self.grid_row_end = GridPlacement::parse(v).unwrap_or(GridPlacement::Auto),
             "content" => {
                 if v == "none" || v == "normal" {
-                    self.content = None;
+                    Rc::make_mut(&mut self.extras).content = None;
                 } else {
                     // Keep the whole value: `content: "a" "b"` is two strings
                     // that render as one run, and `counter()`/`url()` have
                     // arguments that only keeping the first token loses.
-                    self.content = Some(decode_css_escapes(v));
+                    Rc::make_mut(&mut self.extras).content = Some(decode_css_escapes(v));
                 }
             }
             "transform" => {
                 let funcs = parse_transform_functions(v, self.font_size, ctx.viewport);
                 self.transform = transform_functions_matrix(&funcs);
-                self.transform_functions = funcs;
+                Rc::make_mut(&mut self.extras).transform_functions = funcs;
             }
             "transform-origin" => {
                 let parts = split_top_level_ws(v);
@@ -3222,7 +3249,7 @@ impl ComputedStyle {
             // nothing and controls kept the UA `13.33px Arial` font, so every
             // button label measured narrower than Chromium's.
             "font" => {
-                self.font_family = src.font_family.clone();
+                Rc::make_mut(&mut self.extras).font_family = src.font_family.clone();
                 self.font_size = src.font_size;
                 self.font_size_medium = src.font_size_medium;
                 self.font_size_medium_resolved = src.font_size_medium_resolved;
@@ -3233,7 +3260,7 @@ impl ComputedStyle {
                 self.line_height_normal = src.line_height_normal;
                 self.line_height_unitless = src.line_height_unitless;
             }
-            "font-family" => self.font_family = src.font_family.clone(),
+            "font-family" => Rc::make_mut(&mut self.extras).font_family = src.font_family.clone(),
             "font-size" => {
                 self.font_size = src.font_size;
                 self.font_size_medium = src.font_size_medium;
@@ -3242,7 +3269,7 @@ impl ComputedStyle {
             "font-weight" => self.font_weight = src.font_weight,
             "font-style" => self.font_style = src.font_style,
             "container-type" => self.container_type = src.container_type,
-            "container-name" => self.container_name = src.container_name.clone(),
+            "container-name" => Rc::make_mut(&mut self.extras).container_name = src.container_name.clone(),
             "contain" => self.contain_layout = src.contain_layout,
             "line-height" => {
                 self.line_height = src.line_height;
@@ -3330,10 +3357,10 @@ impl ComputedStyle {
             }
             "table-layout" => self.table_layout = src.table_layout,
             "cursor" => self.cursor = src.cursor,
-            "content" => self.content = src.content.clone(),
+            "content" => Rc::make_mut(&mut self.extras).content = src.content.clone(),
             "transform" => {
                 self.transform = src.transform;
-                self.transform_functions = src.transform_functions.clone();
+                Rc::make_mut(&mut self.extras).transform_functions = src.transform_functions.clone();
             }
             "transform-origin" => self.transform_origin = src.transform_origin,
             "animation-name" => Rc::make_mut(&mut self.extras).animation_names = src.animation_names.clone(),
@@ -4883,7 +4910,7 @@ mod tests {
     #[test]
     fn medium_monospace_uses_chromes_fixed_default_size() {
         let mut s = ComputedStyle::inherit_base(&ComputedStyle::initial());
-        s.font_family = "monospace".into();
+        Rc::make_mut(&mut s.extras).font_family = "monospace".into();
         s.resolve_medium_monospace();
         assert_eq!(s.font_size, 13.0);
 
@@ -4900,7 +4927,7 @@ mod tests {
         // An explicit length, even the same 16px, is not the medium keyword:
         // Chromium leaves code inside a 16px parent at 16px.
         let mut s = ComputedStyle::inherit_base(&ComputedStyle::initial());
-        s.font_family = "monospace".into();
+        Rc::make_mut(&mut s.extras).font_family = "monospace".into();
         assert!(s.apply("font-size", "16px", &ctx()));
         s.resolve_medium_monospace();
         assert_eq!(s.font_size, 16.0);
@@ -4918,7 +4945,7 @@ mod tests {
         assert_eq!(body.font_weight, 400);
         assert_eq!(body.font_family, "Segoe UI, sans-serif");
         let mut code = ComputedStyle::inherit_base(&body);
-        code.font_family = "monospace".into();
+        Rc::make_mut(&mut code.extras).font_family = "monospace".into();
         code.resolve_medium_monospace();
         assert_eq!(code.font_size, 16.0);
         // Keywords go through the longhand too.

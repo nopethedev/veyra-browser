@@ -4494,7 +4494,7 @@ impl StyleEngine {
             }
             let (mut style, _, _, _, _) = self.compute_style(doc, node, parent_style, Some(pe));
             if let Some(raw) = style.content.clone() {
-                style.content = Some(resolve_content(&raw, doc, node));
+                Rc::make_mut(&mut style.extras).content = Some(resolve_content(&raw, doc, node));
                 let style = Rc::new(style);
                 let key = (node, pe);
                 if !self.pseudo.get(&key).is_some_and(|old| Rc::ptr_eq(old, &style)) {

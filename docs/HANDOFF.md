@@ -7014,3 +7014,11 @@ make_mut. ComputedStyle 2400 -> 1096 B (-1304). Checksum 345824525; cargo test
 941/0/1; offline 9/9 both, paint diff 0, errors 0. Still 72 B over 1024.
 Next: container_name/content/transform_functions/font_family; then
 conformance/testsite/RAM table.
+
+## r215 memory: StyleExtras complete, 1000 B, suites green (2026-12-30)
+
+font_family/container_name/content/transform_functions moved to StyleExtras;
+same_layout restored to paint-only field copies. ComputedStyle 3064 -> 1000 B
+(-2064 B; -8.1 MB raw on watch_like 3946 styles). cargo test 941/0/1,
+checksum 345824525, offline 9/9, conformance 155/155, testsite 163/164 veyra
+(WebGL sandbox) + 164/164 chromium. RAM in artifacts/youtube/r215/ram.txt.
