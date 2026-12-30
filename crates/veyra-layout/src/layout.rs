@@ -904,6 +904,86 @@ fn build_text_ink_dense(texts: &[Rc<TextFragment>]) -> TextInk {
     TextInk::Dense(dense)
 }
 
+/// Text ink for only the nodes the finish will look up (candidate, path
+/// prefixes, and children that still need a walk). Used when rigidly shifted
+/// child subtrees keep their stored paint bounds.
+fn build_text_ink_dense_needed(texts: &[Rc<TextFragment>], needed: &NodeBitset) -> TextInk {
+    let mut dense: Vec<Option<(f32, f32, Rect)>> = Vec::new();
+    for t in texts {
+        let Some(n) = t.owner.or(t.node) else { continue };
+        if !needed.contains(n) {
+            continue;
+        }
+        let idx = n.0 as usize;
+        if idx >= dense.len() {
+            dense.resize(idx + 1, None);
+        }
+        let e = dense[idx].get_or_insert((t.rect.right(), t.rect.bottom(), t.rect));
+        e.0 = e.0.max(t.rect.right());
+        e.1 = e.1.max(t.rect.bottom());
+        e.2 = e.2.union(&t.rect);
+    }
+    TextInk::Dense(dense)
+}
+
+/// True when a reused child is a plain block/text subtree that can keep its
+/// stored boxes, metrics and paint bounds and only move by its shift. The
+/// stored maps are complete for a reused child because the previous finish
+/// walked this subtree; only plain, in-flow boxes may take the shortcut.
+fn rigid_shift_child_ok(b: &LayoutBox) -> bool {
+    if b.pseudo.is_some()
+        || b.style.transform.is_some()
+        || b.abs_cb.is_some()
+        || !matches!(b.style.position, Position::Static | Position::Relative)
+        || matches!(b.kind, LayoutKind::Inline)
+    {
+        return false;
+    }
+    // Descendants move with the child by the same vertical shift; reject a
+    // child that has any transformed box inside it, since its paint bounds
+    // are a sentinel rect rather than a shifted rect.
+    fn no_transforms(b: &LayoutBox) -> bool {
+        b.style.transform.is_none() && b.children.iter().all(|c| no_transforms(c))
+    }
+    no_transforms(b)
+}
+
+/// Move a rigidly shifted child's stored maps by dy without recomputing them.
+fn shift_rigid_subtree_maps(
+    b: &LayoutBox,
+    dy: f32,
+    boxes: &mut NodeMap<Rect>,
+    metrics: &mut NodeMap<ElementMetrics>,
+) {
+    if dy.abs() > 1e-9 {
+        if let Some(n) = b.node {
+            if b.kind != LayoutKind::Text {
+                if let Some(m) = metrics.get_mut(&n) {
+                    m.border_box.y += dy;
+                }
+            }
+            if let Some(r) = boxes.get_mut(&n) {
+                r.y += dy;
+            }
+        }
+    }
+    for c in &b.children {
+        shift_rigid_subtree_maps(c, dy, boxes, metrics);
+    }
+}
+
+fn collect_ink_nodes(b: &LayoutBox, out: &mut NodeBitset, skip: Option<&[f32]>, top: bool) {
+    if let Some(n) = b.node {
+        out.insert(n);
+    }
+    for (i, c) in b.children.iter().enumerate() {
+        let skipped = top && skip.is_some_and(|v| i < v.len() && v[i].is_finite());
+        if !skipped {
+            collect_ink_nodes(c, out, None, false);
+        }
+    }
+}
+
 fn build_text_ink_sparse(texts: &[Rc<TextFragment>]) -> TextInk {
     let mut map: NodeMap<(f32, f32, Rect)> = NodeMap::with_capacity_and_hasher(texts.len(), Default::default());
     for t in texts {
@@ -2037,6 +2117,7 @@ fn walk_new_row(
     check_shape: bool,
     mut changed: Option<&mut NodeSet>,
     mut walked: Option<&mut NodeBitset>,
+    rigid: Option<&[f32]>,
 ) -> Option<(f32, f32, Rect)> {
     if check_shape {
         if b.style.transform.is_some()
@@ -2123,7 +2204,23 @@ fn walk_new_row(
             paint_r.h + reach * 2.0,
         );
     }
-    for c in &mut b.children {
+    for (ci, c) in b.children.iter_mut().enumerate() {
+        let rigid_dy = rigid.and_then(|v| v.get(ci).copied()).filter(|d| d.is_finite());
+        if let Some(dy) = rigid_dy {
+            shift_rigid_subtree_maps(c, dy, boxes, metrics);
+            let m = c.node.and_then(|n| metrics.get(&n)).copied()?;
+            let (cr, cb) = metrics_return_extent(c, &m);
+            let cpb = c.paint_bounds;
+            match c.abs_cb {
+                Some(cb_rect) => detached.push((cb_rect, cr, cb)),
+                None => {
+                    right = right.max(cr);
+                    bottom = bottom.max(cb);
+                }
+            }
+            paint_r = paint_r.union(&cpb);
+            continue;
+        }
         let (cr, cb, cpb) = walk_new_row(
             c,
             text_ink,
@@ -2135,6 +2232,7 @@ fn walk_new_row(
             check_shape,
             changed.as_deref_mut(),
             walked.as_deref_mut(),
+            None,
         )?;
         match c.abs_cb {
             Some(cb_rect) => detached.push((cb_rect, cr, cb)),
@@ -2276,6 +2374,7 @@ fn finish_tree_text_incremental(
     old_nodes: &NodeBitset,
     new_nodes: &NodeBitset,
     shift: Option<(&NodeBitset, f32)>,
+    rigid_children: Option<&[f32]>,
 ) -> bool {
     let ft_prof = profile_finish_sub_on();
     let g_prelude = FtSubGuard::new(ft_prof, 12);
@@ -2307,7 +2406,22 @@ fn finish_tree_text_incremental(
         }
         drop(g_path);
         let g_text = FtSubGuard::new(ft_prof, 4);
-        let text_ink = build_text_ink_dense(&tree.texts);
+        let text_ink = if tree.prepatched_transforms.is_empty() {
+            if let Some(rigid) = rigid_children {
+                let mut needed = NodeBitset::new();
+                if let Some(cand) = box_at(&root, candidate_path) {
+                    collect_ink_nodes(cand, &mut needed, Some(rigid), true);
+                }
+                for n in &path_nodes {
+                    needed.insert(*n);
+                }
+                build_text_ink_dense_needed(&tree.texts, &needed)
+            } else {
+                build_text_ink_dense(&tree.texts)
+            }
+        } else {
+            build_text_ink_dense(&tree.texts)
+        };
         FINISH_TREE_TEXT_LOOKUPS_SAVED.with(|c| c.set(c.get() + tree.texts.len() as u64));
         drop(g_text);
         let g_remove = FtSubGuard::new(ft_prof, 5);
@@ -2399,6 +2513,7 @@ fn finish_tree_text_incremental(
             true,
             Some(&mut tree.last_changed_metrics),
             Some(&mut walked_nodes),
+            rigid_children,
         )
         .is_none()
         {
@@ -2566,6 +2681,7 @@ fn finish_tree_table_append(
                 &mut inline_nodes,
                 &mut detached,
                 false,
+                None,
                 None,
                 None,
             );
@@ -5842,14 +5958,14 @@ fn try_patch_block_children(
     plans: &mut Vec<FragmentGroupPlan>,
     old_texts: &[Rc<TextFragment>],
     old_images: &[ImagePlacement],
-) -> Option<(LayoutBox, u64, Vec<f32>, Vec<(usize, f32)>, Vec<(usize, Rc<ComputedStyle>)>)> {
+) -> Option<(LayoutBox, u64, Vec<f32>, Vec<(usize, f32)>, Vec<(usize, Rc<ComputedStyle>)>, Vec<usize>)> {
     let prof = profile_on();
     let mut p_t = prof.then(Instant::now);
     let text_len = engine.texts.len();
     let img_len = engine.images_out.len();
     let saved_text_index = engine.text_index.clone();
     let saved_depth = engine.depth;
-    let res = (|| -> Option<(LayoutBox, u64, Vec<f32>, Vec<(usize, f32)>, Vec<(usize, Rc<ComputedStyle>)>)> {
+    let res = (|| -> Option<(LayoutBox, u64, Vec<f32>, Vec<(usize, f32)>, Vec<(usize, Rc<ComputedStyle>)>, Vec<usize>)> {
         let node = candidate.node?;
         if candidate.pseudo.is_some()
             || candidate.kind != LayoutKind::Block
@@ -6232,6 +6348,7 @@ fn try_patch_block_children(
         let mut cursor_y = content.y;
         let mut scroll_bottom = content.h;
         let mut fresh_boxes = 0u64;
+        let mut fresh_children: Vec<usize> = Vec::new();
         let mut comparisons = 0u64;
         let mut style_updates: Vec<(usize, Rc<ComputedStyle>)> = Vec::new();
         // When the candidate's own style did not change and a child is not
@@ -6379,6 +6496,7 @@ fn try_patch_block_children(
                 cursor_y = b.rect.bottom() + b.margin.bottom;
                 scroll_bottom = scroll_bottom.max(cursor_y - content.y);
                 fresh_boxes += count_layout_boxes(&b);
+                fresh_children.push(new_children.len());
                 STYLE_SNAPSHOTS.with(|c| c.set(c.get() + 1));
                 new_children.push(ChildBox::new(b));
                 child_shifts.push(0.0);
@@ -6414,7 +6532,7 @@ fn try_patch_block_children(
             );
             add_layout_sub(15, out_t.elapsed().as_nanos() as u64);
         }
-        Some((new_box, fresh_boxes, child_shifts, text_shifts, style_updates))
+        Some((new_box, fresh_boxes, child_shifts, text_shifts, style_updates, fresh_children))
     })();
     if res.is_none() {
         engine.texts.truncate(text_len);
@@ -6922,6 +7040,7 @@ fn relayout_subtree_single(
     let mut patched_child_shifts: Option<Vec<f32>> = None;
     let mut patched_text_shifts: Vec<(usize, f32)> = Vec::new();
     let mut patched_style_updates: Option<Vec<(usize, Rc<ComputedStyle>)>> = None;
+    let mut patched_fresh_children: Vec<usize> = Vec::new();
     prep_guard.finish();
     let mut new_box = if absolute_candidate {
         let Some(new_style) = styles.styles.get(&node) else {
@@ -6986,7 +7105,7 @@ fn relayout_subtree_single(
                 0,
             )
         }
-    } else if let Some((patched, fresh, shifts, text_shifts, style_updates)) =
+    } else if let Some((patched, fresh, shifts, text_shifts, style_updates, fresh_children)) =
         try_patch_block_children(
             doc,
             styles,
@@ -7003,6 +7122,7 @@ fn relayout_subtree_single(
         patched_child_shifts = Some(shifts);
         patched_text_shifts = text_shifts;
         patched_style_updates = Some(style_updates);
+        patched_fresh_children = fresh_children;
         patched
     } else {
         PATCH_FALLBACK_RELAYOUTS.with(|c| c.set(c.get() + 1));
@@ -7520,6 +7640,39 @@ fn relayout_subtree_single(
         paths_update_ns = post_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
         post_t = Some(Instant::now());
     }
+    // Reused children that only moved vertically keep their stored boxes,
+    // metrics and paint bounds; the finish shifts them instead of walking.
+    let rigid_child_shifts: Option<Vec<f32>> = if try_incremental_maps
+        && !simple_shift_patch
+        && patched_child_shifts.is_some()
+        && patched_style_updates.is_some()
+    {
+        let shifts = patched_child_shifts.as_ref().unwrap();
+        let mut changed = vec![false; shifts.len()];
+        for &i in &patched_fresh_children {
+            if i < changed.len() {
+                changed[i] = true;
+            }
+        }
+        // style_updates only adopts a newer style handle whose value matched,
+        // so those children are still rigid.
+        let _ = &patched_style_updates;
+        let v: Vec<f32> = shifts
+            .iter()
+            .enumerate()
+            .map(|(i, &dy)| {
+                let ok = !changed[i]
+                    && new_box
+                        .children
+                        .get(i)
+                        .is_some_and(|c| rigid_shift_child_ok(c));
+                if ok { dy } else { f32::NAN }
+            })
+            .collect();
+        Some(v)
+    } else {
+        None
+    };
     let mut removed_paths = 0u64;
     for n in old_nodes.iter() {
         if !seen_nodes.contains(n) && tree.box_paths.remove(&n).is_some() {
@@ -7740,6 +7893,7 @@ fn relayout_subtree_single(
             &old_nodes,
             &new_nodes,
             if simple_shift_patch { Some((&shift_nodes, delta)) } else { None },
+            rigid_child_shifts.as_deref(),
         );
         if let Some(t) = inc_t {
             add_layout_sub(7, t.elapsed().as_nanos() as u64);
