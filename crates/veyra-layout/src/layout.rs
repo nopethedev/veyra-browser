@@ -10309,9 +10309,8 @@ impl<'a> Engine<'a> {
         allow_bottom_escape: bool,
         bfc: bool,
     ) -> (Vec<LayoutBox>, f32, f32, f32) {
-        let child_hint = self.doc.children(node).len();
-        let mut children = Vec::with_capacity(child_hint);
-        let mut inline_items: Vec<NodeId> = Vec::with_capacity(child_hint);
+        let mut children = Vec::new();
+        let mut inline_items: Vec<NodeId> = Vec::new();
         // Bottom edge of the last in-flow border box.
         let mut y = content.y;
         // Margins pending between `y` and the next border box.
@@ -12298,8 +12297,8 @@ impl<'a> Engine<'a> {
         cb_width: f32,
         forced_avail: Option<f32>,
     ) -> (f32, f32) {
-        let tag = self.doc.tag_name(node);
-        if is_replaced_tag(tag) {
+        let tag = self.doc.tag_name(node).to_string();
+        if is_replaced_tag(&tag) {
             // Percentages resolve against the containing block, not the
             // viewport (`<svg style="width:50%">` in a 500px column is 250px).
             // The token is a border box: an iframe's 300x150 content plus its
@@ -13782,7 +13781,7 @@ impl<'a> Engine<'a> {
             // An out-of-flow child (or a positioned `::before` icon) still
             // generates a box inside an otherwise empty flex container; it used
             // to vanish because this returned before the pass at the end.
-            let mut children = Vec::with_capacity(self.doc.children(node).len());
+            let mut children = Vec::new();
             self.layout_out_of_flow_children(node, content, depth, &mut children);
             return (children, 0.0);
         }
@@ -14629,7 +14628,7 @@ impl<'a> Engine<'a> {
             }
         }
         if items.is_empty() {
-            let mut children = Vec::with_capacity(self.doc.children(node).len());
+            let mut children = Vec::new();
             self.layout_out_of_flow_children(node, content, depth, &mut children);
             let used_h = shared_row_sizes
                 .as_ref()
@@ -15901,7 +15900,7 @@ impl<'a> Engine<'a> {
         }
 
         self.discard_since(pass_text_start, pass_image_start);
-        let mut children = Vec::with_capacity(self.doc.children(node).len());
+        let mut children = Vec::new();
         // Border-box height each item actually ended up with, used below to
         // keep an `auto` row at least as tall as the items in it.
         let mut final_h = vec![0.0f32; cells.len()];
@@ -16271,7 +16270,7 @@ impl<'a> Engine<'a> {
                     .unwrap_or_default(),
             },
         );
-        let mut children = Vec::with_capacity(self.doc.children(node).len());
+        let mut children = Vec::new();
         let mut y = if let Some(m) = &collapse {
             table_border_y + m.h_line[0].width / 2.0
         } else {

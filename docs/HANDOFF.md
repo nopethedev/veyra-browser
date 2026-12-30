@@ -6869,3 +6869,9 @@ No code change; tree identical to `e462ab01`.
 ## r196 layout: remaining child vec reserves (2026-12-30)
 
 `b9d0e32e`: flex out-of-flow, grid and table child vecs reserve from `doc.children(node).len()`; build passed, checksum 345824525, rows 400, reads 5400. No measurement.
+
+## r197 layout: r194-r196 batch dropped and reverted (2026-12-30)
+
+Paired 30 pairs vs `e462ab01`: median +0.263 ms, 12/30, p 0.362, spreads
+13.6-15.9 ms; profile own-box 4.633 -> 4.865, recursion 6.788 -> 7.169. Batch
+reverted to `e462ab01` tree state; no gates run.
