@@ -3724,8 +3724,44 @@ pub fn relayout_subtree(
         }
     }
     dispatch_guard.finish();
+    // Two or more candidates that are direct children of the same
+    // auto-height flex/grid container share that container as one candidate,
+    // so they lay out once. A single candidate keeps its inner target.
+    let mut flex_counts: Vec<(Vec<usize>, usize)> = Vec::new();
+    for (cp, _) in &merged {
+        if cp.is_empty() { continue; }
+        let pp = &cp[..cp.len() - 1];
+        if box_at(root, pp).is_some_and(|p| {
+            matches!(p.kind, LayoutKind::Flex | LayoutKind::Grid)
+                && matches!(p.style.display, Display::Flex | Display::Grid)
+                && p.style.height.is_auto()
+        }) {
+            if let Some((_, c)) = flex_counts.iter_mut().find(|(q, _)| q == pp) {
+                *c += 1;
+            } else {
+                flex_counts.push((pp.to_vec(), 1));
+            }
+        }
+    }
+    let mut work: Vec<(Vec<usize>, Vec<NodeId>)> = Vec::new();
+    let mut flex_pos: Vec<(Vec<usize>, usize)> = Vec::new();
+    for (cp, nodes) in merged {
+        if !cp.is_empty() {
+            let pp = cp[..cp.len() - 1].to_vec();
+            if flex_counts.iter().any(|(q, c)| *q == pp && *c >= 2) {
+                if let Some((_, idx)) = flex_pos.iter().find(|(q, _)| *q == pp) {
+                    work[*idx].1.extend(nodes);
+                } else {
+                    flex_pos.push((pp.clone(), work.len()));
+                    work.push((pp, nodes));
+                }
+                continue;
+            }
+        }
+        work.push((cp, nodes));
+    }
     let mut groups_unchanged = true;
-    for (_, nodes) in merged {
+    for (_, nodes) in work {
         // Prefer the inner candidate when it can be proven exact in place
         // (same box, or a delta absorbed by a definite-height ancestor). Only
         // promote to a flex ancestor when the inner layout cannot be accepted;
