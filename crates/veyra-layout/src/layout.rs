@@ -6221,6 +6221,7 @@ fn try_patch_block_children(
             }
         }
         let child_is_dirty = |child: NodeId| -> bool { dirty_children.contains(child) };
+        let no_images = old_images.is_empty();
         engine.texts.reserve(old_texts.len());
         engine.images_out.reserve(old_images.len());
         let mut new_children: Vec<ChildBox> = Vec::with_capacity(rendered.len());
@@ -6240,8 +6241,60 @@ fn try_patch_block_children(
             let old_i = old_child_index(cn);
             let mut reusable: Option<usize> = None;
             let mut looked_up: Option<Rc<ComputedStyle>> = None;
+            let mut height_patch: Option<(f32, Rc<ComputedStyle>)> = None;
             if let Some(i) = old_i {
-                if !child_is_dirty(cn) {
+                if child_is_dirty(cn) && no_images {
+                    let old_ch = &candidate.children[i];
+                    if old_ch.kind == LayoutKind::Block
+                        && old_ch.node == Some(cn)
+                        && old_ch.pseudo.is_none()
+                        && old_ch.children.is_empty()
+                        && old_ch.abs_cb.is_none()
+                        && old_ch.image.is_none()
+                        && old_ch.svg.is_none()
+                        && old_ch.form.is_none()
+                        && old_ch.collapsed_top.abs() <= 0.001
+                        && old_ch.collapsed_bottom.abs() <= 0.001
+                    {
+                        if let (Length::Px(old_h), Some(new_cs)) =
+                            (old_ch.style.height, styles.styles.get(&cn))
+                        {
+                            if let Length::Px(new_h) = new_cs.height {
+                                let pseudo_ok = [PseudoElement::Before, PseudoElement::After]
+                                    .iter()
+                                    .all(|p| {
+                                        styles.pseudo_style_rc(cn, *p).map_or(true, |ps| {
+                                            ps.content.is_none() || ps.display == Display::None
+                                        })
+                                    });
+                                let mut probe = (*old_ch.style).clone();
+                                probe.height = new_cs.height;
+                                if pseudo_ok
+                                    && old_h.is_finite()
+                                    && new_h.is_finite()
+                                    && matches!(new_cs.min_height, Length::Auto)
+                                    && matches!(new_cs.max_height, Length::Auto)
+                                    && new_cs.display == Display::Block
+                                    && new_cs.position == Position::Static
+                                    && new_cs.float == Float::None
+                                    && new_cs.clear == Clear::None
+                                    && new_cs.transform.is_none()
+                                    && new_cs.opacity >= 0.999
+                                    && new_cs.overflow_x == Overflow::Visible
+                                    && new_cs.overflow_y == Overflow::Visible
+                                    && probe == **new_cs
+                                {
+                                    reusable = Some(i);
+                                    looked_up = Some(new_cs.clone());
+                                    height_patch = Some((new_h - old_h, new_cs.clone()));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(i) = old_i {
+                if reusable.is_none() && height_patch.is_none() && !child_is_dirty(cn) {
                     if parent_style_same {
                         reusable = Some(i);
                     } else {
@@ -6273,9 +6326,26 @@ fn try_patch_block_children(
                 // Share the child mirror box now; the deferred shift below
                 // touches it only after the old tree drops its `Rc`, so no
                 // private copy is made for an unchanged child.
-                let b = old_ch.clone();
+                let b = if let Some((hdelta, newcs)) = height_patch.as_ref() {
+                    let mut nb = old_ch.shallow_clone();
+                    nb.style = newcs.clone();
+                    nb.rect.h = (nb.rect.h + *hdelta).max(0.0);
+                    nb.content.h =
+                        (nb.rect.h - nb.padding.vertical() - nb.border.vertical()).max(0.0);
+                    let old_pad_h = (old_ch.rect.h - old_ch.border.vertical()).max(0.0);
+                    let overflow = (old_ch.scroll_size.h - old_pad_h).max(0.0);
+                    nb.scroll_size = Size::new(
+                        old_ch.scroll_size.w,
+                        (nb.rect.h - nb.border.vertical()).max(0.0) + overflow,
+                    );
+                    nb.paint_bounds = nb.rect;
+                    fresh_boxes += count_layout_boxes(&nb);
+                    ChildBox::new(nb)
+                } else {
+                    old_ch.clone()
+                };
                 child_shifts.push(dy);
-                if !Rc::ptr_eq(&old_ch.style, cs) {
+                if height_patch.is_none() && !Rc::ptr_eq(&old_ch.style, cs) {
                     // The value matched but the cascade supplied a newer handle.
                     // Adopt it after the swap so the next patch compares by
                     // pointer instead of walking the whole style again.

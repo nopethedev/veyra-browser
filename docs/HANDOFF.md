@@ -6558,3 +6558,40 @@ off in `compute()`, which clears the style maps, and for shadow hosts and
   text-ink rebuild, full-document layout, and in-place box path updates. The
   style subtree skip needs a live-page timing check; the flush metric did not
   move from it.
+
+## r179 layout: fixed-height leaf-row patch in the block-child patch (2026-12-30)
+
+Branch `r177-cut`, parent r178 `b44b02f8`. Unmerged, not pushed.
+
+- **Cut.** `try_patch_block_children` in `crates/veyra-layout/src/layout.rs`
+  reuses the old box for a dirty direct child that is a leaf block (no child
+  boxes, pseudo, image/svg/form, collapsed margins) whose new computed style
+  differs from the old one only in a finite `px` `height` (min/max auto,
+  block/static/no float/clear/transform/overflow visible, opacity 1, same
+  pseudo content), when the candidate has no image fragments. The box gets the
+  new style, height/content delta and preserved scroll overflow; its old text
+  run is copied with the normal text-shift path and following siblings shift as
+  before. `boxes_laid` stays 655; `style_snapshots` drops 112 -> 46 per fixture
+  run (66 row layouts skipped).
+- **Unproven.** Back-to-back profiling (r178 vs r179 binary, load 0.69) showed
+  no separated phase change; the per-phase table is in
+  `artifacts/youtube/r179/README.md` and the raw profiles are
+  `profile-before.err` / `profile-after.err`. Nothing is stubbed.
+- **Gate (base `15aca54`, `flush_ms`, load1 <= 1.3, 30 clean pairs/block).**
+  Block 1: base med 22.1585 (spread 79.419), branch 16.7295 (spread 23.888),
+  paired median -5.172, 28/30 negative, p 8.68e-7; rule (a) fail, rule (b) pass.
+  Block 2: base 20.842 (24.022), branch 15.6955 (17.734), paired -5.155, 30/30,
+  p 1.86e-9; rule (a) fail, rule (b) pass. Block 3: base 20.5155 (9.022),
+  branch 14.742 (9.576), paired -5.6795, 30/30, p 1.86e-9; rule (a) fail,
+  rule (b) pass. The about -5.2 ms paired drop is the r177/r178 cut (r178
+  alone was -5.334 ms); r179 adds no separated drop. Left unmerged.
+- **Functional gates.** cargo test --workspace 941 passed / 0 failed / 1
+  ignored; conformance 155/155; testsite 164/164 both engines; checksum
+  -1171028155; offline 9 runs per fixture: 27,611 and 24,039 boxes, paint diff
+  0, errors 0; live watch page branch-only runs in
+  `artifacts/youtube/r179/live.jsonl` (5 branch-only runs, 4 valid, errors 0,
+  paint diff 0, settled/watch/meta true); no live timing claim.
+- **Left:** the dirty-row child loop (in-place patch rather than rebuilding the
+  400-child vector), the incremental finish walk and text-ink rebuild, and
+  full-document layout. Retest this leaf-row fast path against r178 with more
+  pairs or a quieter host before merging.
