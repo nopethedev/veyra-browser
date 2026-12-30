@@ -6900,3 +6900,11 @@ roots and drops descendants. Sorted roots by NodeId: checksum held; 5 runs
 flush_count 15, flush_layout 930-1087 ms, wall 2349-2677 (parent same session
 1107-1148, 2802-2817; r199 3007 was slow window); paired 20 pairs median
 +0.546 ms, 7/20, p 0.263. Reverted; tree unchanged (`e462ab01`).
+
+## r201 layout: tick relayout profile, no code change (2026-12-30)
+
+15 flushes alternate: odd ticks 1.3-1.9 ms (title/chip/avatar, 1 box each);
+even ticks 166-231 ms because one dirty root (`comment .line` text+height)
+yields candidate `<html>` rebuilding 3941 boxes though only 3 nodes change.
+Next: narrow candidate walk to `.line`/`.body`/nearest flex ancestor instead
+of html. Tree unchanged (`e462ab01`).
