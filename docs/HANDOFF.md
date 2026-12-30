@@ -6637,3 +6637,56 @@ landed**; the code tree is the r179 tree. Unmerged, not pushed.
   difference between full and incremental finish on pending-transform flushes
   needs to be resolved first. Consider dropping the r179 leaf-row path (no
   measurable benefit).
+
+## r181 layout: drop r179 path, fix pending-transform refresh, cut attempt reverted (2026-12-30)
+
+Branch `r177-cut`, start `da04fbb1` (r180). Unmerged, not pushed; `main`
+stays `15aca54`.
+
+- **Dropped r179 leaf-row path** (`50c65626`): r179 vs r178 at 20 clean pairs
+  was paired median -0.1005 ms, 12/20 negative, p 0.503; no separated win.
+  `layout.rs` is back to the r178 block-child patch.
+- **Fixed pending-transform refresh** (`5055026b`). Right answer for a pending
+  transform is base + translate: tick 44 `left: 20px + translateX(1px)` = 21
+  and tick 404 `+ translateX(6px)` = 26. The existing incremental finish was
+  wrong: `finish_tree_text_incremental` refreshed `prepatched_transforms` only
+  when `shift.is_some()`; the tick-44/404 burst block patches have `shift =
+  None`, so they skipped the refresh and cleared `prepatched_transforms`,
+  leaving stale `tree.boxes` (22 and 27 from older transforms). While the
+  transform was pending the `geometry_of` override gave the right 21 at ticks
+  42-43, then the flush dropped it. Fix: refresh whenever
+  `prepatched_transforms` is non-empty (fall back to full finish if not a
+  simple block subtree). Checksum changes from -1171028155 to **345824525**;
+  exact difference is only tick 44 22->21 and tick 404 27->26 (all other reads
+  equal). Engine test updated; gate script takes one exact checksum per side.
+- **Cut attempt reverted (no code landed).** Chosen from the profile:
+  `layout_finish_incr` (2.16 ms/fixture, 80 calls), largest repeated phase
+  outside the dirty-row child loop. Tried filtering the dense text-ink build to
+  candidate/path nodes and marking only removed old nodes as changed metrics.
+  Profile before (`profile-before.err`) vs after
+  (`profile-cut-attempt.err`): `layout_finish_incr` 2.161 -> 2.112 ms (-0.05,
+  noise), text-ink 0.603 -> 0.626 (worse), remove 0.396 -> 0.302, total
+  profile 17.33 -> 18.68 ms (probe output +1.44). Not a win, reverted in the
+  round; no speed claim.
+- **Gate vs `15aca54`** (fixed binary, 30 clean pairs/block, load1 <= 1.3, load
+  about 0.6-1.0): block 1 base 16.767 (spread 4.257), branch 12.642 (2.476),
+  paired -4.142, 30/30, p 1.86e-9, (a) fail, (b) pass. Block 2 base 17.834
+  (5.547), branch 13.087 (5.280), paired -4.573, 30/30, (a) fail, (b) pass.
+  Block 3 base 17.492 (6.365), branch 13.148 (4.454), paired -4.308, 30/30,
+  (a) fail, (b) pass. Block 4 base 17.545 (3.365), branch 12.956 (4.152),
+  paired -4.460, 30/30, (a) pass, (b) pass. No overall pass claimed; the drop
+  is the r177/r178 cut.
+- **Full gates.** cargo test --workspace: first run under load failed
+  `compressed_gzip_and_deflate_event_streams_decode_events` (isolated 3 runs:
+  pass, pass, pass); `shared_worker_from_dedicated_worker_and_relative_url`
+  isolated 3 runs: pass, pass, pass; clean rerun 941 passed / 0 failed / 1
+  ignored. Conformance 155/155; testsite 164/164 both engines; checksum
+  345824525 (see intended difference above); offline 9 runs per fixture 27,611
+  and 24,039 boxes, paint diff 0, errors 0; live watch page: 5 runs,
+  3 with recs 4 and 2 with recs 3 (known page variation), all errors 0,
+  paint diff 0, settled/watch/meta true; no timing claim.
+- **Left.** Incremental finish still walks the whole candidate subtree and
+  rebuilds text ink on 46 remove/reinsert flushes (~400 nodes); a delta update
+  for rigidly shifted subtrees or a real text-ink cache is the next cut to
+  try. Rule (a) needs base spreads under ~3 ms or more pairs. Older checksum
+  comparisons against this branch need the side-specific checksum flag.
