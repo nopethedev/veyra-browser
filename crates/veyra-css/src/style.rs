@@ -1,5 +1,6 @@
 //! Computed styles: the resolved result of the cascade for one element.
 
+use std::rc::Rc;
 use std::collections::HashMap;
 
 use veyra_common::{Color, ColorProfiles, Edges, Size, Url};
@@ -379,6 +380,38 @@ pub enum UserSelect {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct StyleExtras {
+    pub background_layers: Vec<BackgroundLayer>,
+    pub background_repeats: Vec<BackgroundRepeat>,
+    pub background_origins: Vec<BackgroundOrigin>,
+    pub background_sizes: Vec<BackgroundSize>,
+    pub background_positions: Vec<(Length, Length)>,
+    pub box_shadows: Vec<BoxShadow>,
+}
+
+impl Default for StyleExtras {
+    fn default() -> Self {
+        StyleExtras {
+            background_layers: Vec::new(),
+            background_repeats: Vec::new(),
+            background_origins: Vec::new(),
+            background_sizes: Vec::new(),
+            background_positions: Vec::new(),
+            box_shadows: Vec::new(),
+        }
+    }
+}
+
+impl StyleExtras {
+    pub fn empty() -> Rc<Self> {
+        thread_local! {
+            static EMPTY: Rc<StyleExtras> = Rc::new(StyleExtras::default());
+        }
+        EMPTY.with(|e| e.clone())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ComputedStyle {
     // Box generation and layout.
     pub display: Display,
@@ -555,7 +588,6 @@ pub struct ComputedStyle {
 
     // Backgrounds.
     pub background_color: Color,
-    pub background_layers: Vec<BackgroundLayer>,
     /// `mask-image`/`-webkit-mask-image`. The engine cannot rasterise masks
     /// yet, so paint code uses this only to stay quiet: an unmasked
     /// `background-color: currentcolor` icon would paint as a solid block.
@@ -566,17 +598,13 @@ pub struct ComputedStyle {
     pub mask_repeat: BackgroundRepeat,
     /// `background-repeat` values, one per layer in the declared list. An
     /// empty list means `repeat` for every layer.
-    pub background_repeats: Vec<BackgroundRepeat>,
     pub background_clip: BackgroundClip,
     /// `background-origin` values, one per layer in the declared list. An
     /// empty list means the initial `padding-box` for every layer.
-    pub background_origins: Vec<BackgroundOrigin>,
     /// `background-size` values, one per layer in the declared list. An empty
     /// list means `auto` for every layer.
-    pub background_sizes: Vec<BackgroundSize>,
     /// `background-position` values, one per layer in the declared list. An
     /// empty list means `0% 0%` for every layer.
-    pub background_positions: Vec<(Length, Length)>,
     /// Kept for style serialization and older callers; the per-layer list is
     /// what painting uses.
     pub background_position: (Length, Length),
@@ -641,11 +669,18 @@ pub struct ComputedStyle {
     pub transition_delays: Vec<f32>,
     /// `transition-timing-function` list; empty means `ease`.
     pub transition_timings: Vec<TransitionTiming>,
-    pub box_shadows: Vec<BoxShadow>,
     /// Custom properties in scope. Shared with the parent until this element
     /// changes one: Wikipedia's `:root` defines ~200 variables, and an owned
     /// copy per element cost ~250 MB on a long article.
     pub custom_properties: std::rc::Rc<HashMap<String, String>>,
+    pub extras: Rc<StyleExtras>,
+}
+
+impl std::ops::Deref for ComputedStyle {
+    type Target = StyleExtras;
+    fn deref(&self) -> &StyleExtras {
+        &self.extras
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1188,18 +1223,13 @@ impl ComputedStyle {
     /// active link then repaints instead of re-running layout for the page.
     pub fn same_layout(&self, other: &ComputedStyle) -> bool {
         let mut c = other.clone();
+        c.extras = self.extras.clone();
         c.color = self.color;
         c.border_color = self.border_color;
         c.border_radius = self.border_radius;
         c.background_color = self.background_color;
-        c.background_layers = self.background_layers.clone();
-        c.background_repeats = self.background_repeats.clone();
-        c.background_sizes = self.background_sizes.clone();
         c.background_position = self.background_position;
-        c.background_positions = self.background_positions.clone();
-        c.background_origins = self.background_origins.clone();
         c.background_clip = self.background_clip;
-        c.box_shadows = self.box_shadows.clone();
         c.cursor = self.cursor;
         c.text_decoration_color = self.text_decoration_color;
         c.mask_image = self.mask_image.clone();
@@ -1352,16 +1382,11 @@ impl ComputedStyle {
             direction: Direction::Ltr,
             vertical_align: VerticalAlign::Baseline,
             background_color: Color::TRANSPARENT,
-            background_layers: Vec::new(),
             mask_image: None,
             mask_size: BackgroundSize::Auto,
             mask_position: (Length::percent(0.0), Length::percent(0.0)),
             mask_repeat: BackgroundRepeat::Repeat,
-            background_repeats: Vec::new(),
             background_clip: BackgroundClip::BorderBox,
-            background_origins: Vec::new(),
-            background_sizes: Vec::new(),
-            background_positions: Vec::new(),
             background_position: (Length::percent(0.0), Length::percent(0.0)),
             background_fixed: false,
             list_style_type: ListStyleType::Disc,
@@ -1397,8 +1422,8 @@ impl ComputedStyle {
             transition_durations: Vec::new(),
             transition_delays: Vec::new(),
             transition_timings: Vec::new(),
-            box_shadows: Vec::new(),
             custom_properties: std::rc::Rc::new(HashMap::new()),
+            extras: StyleExtras::empty(),
         }
     }
 
@@ -1996,15 +2021,15 @@ impl ComputedStyle {
                 // `url(texture.png), linear-gradient(...)` paints the texture
                 // over the gradient; `none` keeps an empty layer so the other
                 // per-layer lists stay aligned with it.
-                self.background_layers.clear();
+                Rc::make_mut(&mut self.extras).background_layers.clear();
                 for layer in split_commas(v) {
                     let trimmed = layer.trim();
                     if trimmed.eq_ignore_ascii_case("none") {
-                        self.background_layers.push(BackgroundLayer { image: None, gradient: None, gradient_style: None });
+                        Rc::make_mut(&mut self.extras).background_layers.push(BackgroundLayer { image: None, gradient: None, gradient_style: None });
                         continue;
                     }
                     if let Some(url) = crate::parser::parse_url_value(&layer, &ctx.base_url) {
-                        self.background_layers.push(BackgroundLayer { image: Some(url), gradient: None, gradient_style: None });
+                        Rc::make_mut(&mut self.extras).background_layers.push(BackgroundLayer { image: Some(url), gradient: None, gradient_style: None });
                         continue;
                     }
                     if let Some(g) =
@@ -2012,13 +2037,13 @@ impl ComputedStyle {
                     {
                         let stops = g.stops.iter().map(|s| GradientStop { color: s.color, position: s.position }).collect();
                         let angle = g.angle;
-                        self.background_layers.push(BackgroundLayer {
+                        Rc::make_mut(&mut self.extras).background_layers.push(BackgroundLayer {
                             image: None,
                             gradient: Some((angle, stops)),
                             gradient_style: Some(g),
                         });
                     } else {
-                        self.background_layers.push(BackgroundLayer { image: None, gradient: None, gradient_style: None });
+                        Rc::make_mut(&mut self.extras).background_layers.push(BackgroundLayer { image: None, gradient: None, gradient_style: None });
                     }
                 }
             }
@@ -2028,7 +2053,7 @@ impl ComputedStyle {
                     .map(|layer| parse_background_repeat(&layer))
                     .collect();
                 if !repeats.is_empty() {
-                    self.background_repeats = repeats;
+                    Rc::make_mut(&mut self.extras).background_repeats = repeats;
                 }
             }
             "background-clip" => {
@@ -2045,7 +2070,7 @@ impl ComputedStyle {
                     .map(|layer| parse_background_size(&layer, self.font_size, &ctx))
                     .collect();
                 if !sizes.is_empty() {
-                    self.background_sizes = sizes;
+                    Rc::make_mut(&mut self.extras).background_sizes = sizes;
                 }
             }
             "background-origin" => {
@@ -2058,7 +2083,7 @@ impl ComputedStyle {
                     })
                     .collect();
                 if !origins.is_empty() {
-                    self.background_origins = origins;
+                    Rc::make_mut(&mut self.extras).background_origins = origins;
                 }
             }
             "background-position" => {
@@ -2068,15 +2093,15 @@ impl ComputedStyle {
                     .collect();
                 if !positions.is_empty() {
                     self.background_position = positions[0];
-                    self.background_positions = positions;
+                    Rc::make_mut(&mut self.extras).background_positions = positions;
                 }
             }
             "background" => {
-                self.background_layers.clear();
-                self.background_repeats.clear();
-                self.background_sizes.clear();
-                self.background_origins.clear();
-                self.background_positions.clear();
+                Rc::make_mut(&mut self.extras).background_layers.clear();
+                Rc::make_mut(&mut self.extras).background_repeats.clear();
+                Rc::make_mut(&mut self.extras).background_sizes.clear();
+                Rc::make_mut(&mut self.extras).background_origins.clear();
+                Rc::make_mut(&mut self.extras).background_positions.clear();
                 self.background_color = Color::TRANSPARENT;
                 // A top-level comma starts the next layer, so
                 // `url(icon.svg) no-repeat, linear-gradient(...)` gives each
@@ -2109,10 +2134,10 @@ impl ComputedStyle {
                         }
                     }
                     let repeat = parse_background_repeat(&repeat_words.join(" "));
-                    self.background_layers.push(BackgroundLayer { image, gradient, gradient_style });
+                    Rc::make_mut(&mut self.extras).background_layers.push(BackgroundLayer { image, gradient, gradient_style });
                     repeats.push(repeat);
                 }
-                self.background_repeats = repeats;
+                Rc::make_mut(&mut self.extras).background_repeats = repeats;
             }
             "background-attachment" => self.background_fixed = v == "fixed",
             "font-size" => {
@@ -2689,7 +2714,7 @@ impl ComputedStyle {
                 self.transform_origin = origin;
             }
             "box-shadow" => {
-                self.box_shadows = parse_shadows(v, &ctx.color_profiles);
+                Rc::make_mut(&mut self.extras).box_shadows = parse_shadows(v, &ctx.color_profiles);
             }
             "font" => parse_font_shorthand(self, v, ctx),
             "appearance" | "-webkit-appearance" | "-moz-appearance" => {
@@ -3204,13 +3229,13 @@ impl ComputedStyle {
             "mask-position" | "-webkit-mask-position" => self.mask_position = src.mask_position,
             "mask-repeat" | "-webkit-mask-repeat" => self.mask_repeat = src.mask_repeat,
             "background" => {
-                self.background_layers = src.background_layers.clone();
-                self.background_repeats = src.background_repeats.clone();
-                self.background_sizes = src.background_sizes.clone();
+                Rc::make_mut(&mut self.extras).background_layers = src.background_layers.clone();
+                Rc::make_mut(&mut self.extras).background_repeats = src.background_repeats.clone();
+                Rc::make_mut(&mut self.extras).background_sizes = src.background_sizes.clone();
             }
-            "background-image" => self.background_layers = src.background_layers.clone(),
-            "background-repeat" => self.background_repeats = src.background_repeats.clone(),
-            "background-size" => self.background_sizes = src.background_sizes.clone(),
+            "background-image" => Rc::make_mut(&mut self.extras).background_layers = src.background_layers.clone(),
+            "background-repeat" => Rc::make_mut(&mut self.extras).background_repeats = src.background_repeats.clone(),
+            "background-size" => Rc::make_mut(&mut self.extras).background_sizes = src.background_sizes.clone(),
             // `font: inherit` is the standard control reset (`font: inherit` on
             // buttons, inputs, selects). Without the shorthand arm the copy did
             // nothing and controls kept the UA `13.33px Arial` font, so every
@@ -3375,7 +3400,7 @@ impl ComputedStyle {
                 self.animation_range_starts = src.animation_range_starts.clone();
                 self.animation_range_ends = src.animation_range_ends.clone();
             }
-            "box-shadow" => self.box_shadows = src.box_shadows.clone(),
+            "box-shadow" => Rc::make_mut(&mut self.extras).box_shadows = src.box_shadows.clone(),
             other if other.starts_with("--") => {
                 if let Some(v) = src.custom_properties.get(other).cloned() {
                     self.set_custom_property(other.to_string(), v);

@@ -6993,3 +6993,10 @@ background/shadow collections into one Rc side table.
 Deref reads and copy-on-write writes. Not completed in budget; tree clean at
 `a62f92eb`, ComputedStyle 3064 B, r209 RAM table unchanged. Stage 1 plan in
 artifacts/youtube/r211/README.md.
+
+## r212 memory: StyleExtras stage 1 landed (2026-12-30)
+
+box_shadows + background collections moved into Rc<StyleExtras> (Deref reads,
+Rc::make_mut writes). ComputedStyle 3064 -> 2928 B. Checksum 345824525;
+cargo test 941/0/1; offline 9/9 both, paint diff 0, errors 0. Remaining:
+animation/transition, timeline, grid, anchor, mask.
