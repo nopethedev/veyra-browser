@@ -1146,6 +1146,8 @@ pub struct StyleEngine {
     /// consumer must scan all entries once.
     pub style_changes_all: bool,
     transition_targets: HashMap<NodeId, Rc<ComputedStyle>>,
+    /// Interned whole computed styles: fingerprint -> distinct values.
+    style_intern: HashMap<u64, Vec<Rc<ComputedStyle>>>,
     active_transitions: Vec<ActiveTransition>,
     pending_transition_events: Vec<TransitionEvent>,
     active_animations: Vec<ActiveAnimation>,
@@ -1453,6 +1455,7 @@ impl StyleEngine {
             font_units_used: std::cell::Cell::new(false),
             style_changes_all: false,
             transition_targets: HashMap::default(),
+            style_intern: HashMap::default(),
             active_transitions: Vec::new(),
             pending_transition_events: Vec::new(),
             active_animations: Vec::new(),
@@ -1614,10 +1617,23 @@ impl StyleEngine {
         if old.as_ref().is_some_and(|o| Rc::ptr_eq(o, &displayed) || **o == *displayed) {
             return;
         }
+        let displayed = self.intern_style(displayed);
         self.styles.insert(node, displayed);
         if !self.style_changes_all {
             self.changed_style_nodes.push(node);
         }
+    }
+
+    fn intern_style(&mut self, style: Rc<ComputedStyle>) -> Rc<ComputedStyle> {
+        let h = style.fingerprint();
+        let bucket = self.style_intern.entry(h).or_default();
+        for existing in bucket.iter() {
+            if **existing == *style {
+                return existing.clone();
+            }
+        }
+        bucket.push(style.clone());
+        style
     }
 
     fn keyframe_steps_for(&self, name: &str) -> Option<Vec<crate::parser::KeyframeStep>> {
@@ -3739,6 +3755,7 @@ impl StyleEngine {
         self.author_scopes.clear();
         self.styles.clear();
         self.pseudo.clear();
+        self.style_intern.clear();
         self.style_changes_all = true;
         self.changed_style_nodes.clear();
         self.changed_style_pseudos.clear();
@@ -3964,6 +3981,7 @@ impl StyleEngine {
         self.color_profiles = self.collect_color_profiles();
         self.styles.clear();
         self.pseudo.clear();
+        self.style_intern.clear();
         self.style_changes_all = true;
         self.in_full_pass = true;
         self.changed_style_nodes.clear();
@@ -4498,6 +4516,7 @@ impl StyleEngine {
                 let style = Rc::new(style);
                 let key = (node, pe);
                 if !self.pseudo.get(&key).is_some_and(|old| Rc::ptr_eq(old, &style)) {
+                    let style = self.intern_style(style);
                     self.pseudo.insert(key, style);
                     if !self.style_changes_all {
                         self.changed_style_pseudos.push(key);

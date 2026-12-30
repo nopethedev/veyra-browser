@@ -1,0 +1,6 @@
+fonts: /workspace/chats/d6c1495c7eef7f5306062a97/wt/artifacts/fonts.conf
+vulkan ICD: (none - WebGL will be null)
+libs: /workspace/homes/d6c1495c7eef7f5306062a97/chromium-libs/usr/lib/x86_64-linux-gnu:/workspace/homes/d6c1495c7eef7f5306062a97/tools/sysroot/usr/lib/x86_64-linux-gnu
+veyra: 163/164 pass, 1 fail | Graphics / WebGL context: FAIL (no WebGL)
+chromium: 164/164 pass, 0 fail
+RESULT: FAIL

@@ -10140,6 +10140,14 @@ fn resolve_normal_line_heights_cached(
     fonts_changed: bool,
     scans: &mut u64,
 ) {
+    let mut intern_map: HashMap<u64, Vec<Rc<veyra_css::ComputedStyle>>> = HashMap::new();
+    let intern = |map: &mut HashMap<u64, Vec<Rc<veyra_css::ComputedStyle>>>, st: Rc<veyra_css::ComputedStyle>| -> Rc<veyra_css::ComputedStyle> {
+        let h = st.fingerprint();
+        let bucket = map.entry(h).or_default();
+        for e in bucket.iter() { if **e == *st { return e.clone(); } }
+        bucket.push(st.clone());
+        st
+    };
     let resolve = |style: &mut Rc<veyra_css::ComputedStyle>| {
         if !style.line_height_normal {
             return;
@@ -10161,6 +10169,7 @@ fn resolve_normal_line_heights_cached(
                 continue;
             }
             resolve(style);
+            *style = intern(&mut intern_map, style.clone());
             resolved.insert(*node, style.clone());
         }
         for ((node, pe), style) in styles.pseudo.iter_mut() {
@@ -10172,6 +10181,7 @@ fn resolve_normal_line_heights_cached(
                 continue;
             }
             resolve(style);
+            *style = intern(&mut intern_map, style.clone());
             resolved_pseudos.insert((*node, *pe), style.clone());
         }
     } else {
@@ -10182,6 +10192,7 @@ fn resolve_normal_line_heights_cached(
                 continue;
             }
             resolve(style);
+            *style = intern(&mut intern_map, style.clone());
             resolved.insert(node, style.clone());
         }
         for &key in &changed_pseudos {
@@ -10194,6 +10205,7 @@ fn resolve_normal_line_heights_cached(
                 continue;
             }
             resolve(style);
+            *style = intern(&mut intern_map, style.clone());
             resolved_pseudos.insert(key, style.clone());
         }
     }

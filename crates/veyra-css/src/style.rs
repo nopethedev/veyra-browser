@@ -1275,6 +1275,51 @@ impl ComputedStyle {
     /// in properties that only change pixels (colors, backgrounds, borders'
     /// colors and radii, shadows, cursor). A scroll-spy that recolors the
     /// active link then repaints instead of re-running layout for the page.
+    /// Cheap fingerprint used to bucket interned computed styles. It need not
+    /// be collision-free: interning always confirms candidates with `==`.
+    pub fn fingerprint(&self) -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325;
+        let mut mix = |x: u64| { h ^= x; h = h.wrapping_mul(0x100000001b3); };
+        fn len(mix: &mut dyn FnMut(u64), l: Length) {
+            match l {
+                Length::Auto => mix(1),
+                Length::Px(v) => { mix(2); mix(v.to_bits() as u64); }
+                Length::Percent(v) => { mix(3); mix(v.to_bits() as u64); }
+                Length::Calc { px, pct } => { mix(4); mix(px.to_bits() as u64); mix(pct.to_bits() as u64); }
+                Length::Clamped { min, max, px, pct } => { mix(5); mix(min.to_bits() as u64); mix(max.to_bits() as u64); mix(px.to_bits() as u64); mix(pct.to_bits() as u64); }
+                Length::ClampPct { lo, hi, px } => { mix(6); mix(lo.to_bits() as u64); mix(hi.to_bits() as u64); mix(px.to_bits() as u64); }
+                Length::MaxContent => mix(7), Length::MinContent => mix(8), Length::FitContent => mix(9),
+            }
+        }
+        mix(self.display as u64);
+        mix(self.position as u64);
+        mix(self.float as u64);
+        mix(self.clear as u64);
+        mix(self.box_sizing as u64);
+        mix(self.overflow_x as u64);
+        mix(self.overflow_y as u64);
+        mix(self.flex_direction as u64);
+        mix(self.flex_wrap as u64);
+        mix(self.justify_content as u64);
+        mix(self.align_items as u64);
+        mix(self.font_size.to_bits() as u64);
+        mix(self.font_weight as u64);
+        mix(self.opacity.to_bits() as u64);
+        mix(self.z_index as u64);
+        mix(self.border_radius.to_bits() as u64);
+        mix(self.flex_grow.to_bits() as u64);
+        mix(self.flex_shrink.to_bits() as u64);
+        mix(self.order as u64);
+        for l in [self.width, self.height, self.min_width, self.max_width, self.min_height, self.max_height,
+                  self.top, self.right, self.bottom, self.left, self.flex_basis, self.row_gap, self.column_gap] { len(&mut mix, l); }
+        for e in [self.margin, self.padding, self.border_width] {
+            for l in [e.top, e.right, e.bottom, e.left] { len(&mut mix, l); }
+        }
+        for v in [self.border_color[0].r as u64, self.border_color[0].g as u64, self.border_color[0].b as u64, self.border_color[0].a as u64,
+                  self.color.r as u64, self.color.g as u64, self.color.b as u64, self.color.a as u64] { mix(v); }
+        h
+    }
+
     pub fn same_layout(&self, other: &ComputedStyle) -> bool {
         let mut c = other.clone();
         let sx = &*self.extras;

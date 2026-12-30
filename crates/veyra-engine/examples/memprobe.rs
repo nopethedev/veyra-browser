@@ -43,6 +43,14 @@ fn main() {
             entries
         );
     }
+    {
+        let s = page.state.borrow();
+        let mut ptrs: std::collections::HashSet<*const veyra_css::style::ComputedStyle> = std::collections::HashSet::new();
+        for st in s.styles.styles.values() { ptrs.insert(std::rc::Rc::as_ptr(st)); }
+        let mut ppts: std::collections::HashSet<*const veyra_css::style::ComputedStyle> = std::collections::HashSet::new();
+        for st in s.styles.pseudo.values() { ppts.insert(std::rc::Rc::as_ptr(st)); }
+        println!("styles={} unique_styles={} pseudo={} unique_pseudo={}", s.styles.styles.len(), ptrs.len(), s.styles.pseudo.len(), ppts.len());
+    }
     println!("ComputedStyle size = {} bytes", std::mem::size_of::<veyra_css::style::ComputedStyle>());
     let _ = page.paint();
     println!("painted rss={} MB", rss_mb());

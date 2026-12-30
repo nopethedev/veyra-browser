@@ -7022,3 +7022,11 @@ same_layout restored to paint-only field copies. ComputedStyle 3064 -> 1000 B
 (-2064 B; -8.1 MB raw on watch_like 3946 styles). cargo test 941/0/1,
 checksum 345824525, offline 9/9, conformance 155/155, testsite 163/164 veyra
 (WebGL sandbox) + 164/164 chromium. RAM in artifacts/youtube/r215/ram.txt.
+
+## r216 memory: whole-style interning (2026-12-30)
+
+Interned Rc<ComputedStyle> per fingerprint with full equality check; re-intern
+after line-height resolution. watch_like 3946 styles -> 30 unique. cargo test
+941/0/1, checksum 345824525, offline 9/9, conformance 155/155, testsite
+163/164 veyra (WebGL sandbox) + 164/164 chromium. RAM in
+artifacts/youtube/r216/ram.txt.
