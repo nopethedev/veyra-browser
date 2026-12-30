@@ -6814,3 +6814,14 @@ held. Interleaved best-of-5: `layout_children` 1.898 -> 1.823 (−0.075, noise),
 untouched phases −0.038 to −0.076 in the same direction (drift). Reverted;
 no gate or full-gate rerun since tree identical. Likely the geometry fixture
 patches almost always have a dirty row, so the fast path rarely fires.
+
+## r189 layout: row shift bulk-copy, not backed, reverted (2026-12-30)
+
+HEAD `92fb0dd5` (code `cf7713f5`). Full in-place row move blocked by the
+immutable `candidate: &LayoutBox` borrow from `tree.root`; implemented only a
+bulk `extend_from_slice` + reserved `text_shifts` in the reused-child loop.
+Checksum held. Best-of-5: `layout_children` −0.258 (marginal), untouched
+−0.02 to −0.13; paired 20 pairs: median +0.138 ms (slower), 8/20, p 0.503.
+Reverted; no gate/full-gate rerun. Next: make `candidate` mutable by path
+(`box_at_mut`) or move children out before the patch call, then shift the tail
+in place.
