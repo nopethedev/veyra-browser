@@ -1188,7 +1188,10 @@ fn r156_reinsertion_and_repeated_style_writes_keep_transforms_current() {
         &mut page,
         "JSON.stringify([window.__geom_result.reads, window.__geom_result.checksum])",
     );
-    assert_eq!(measured, "[5400,-1171028155]");
+    // r181: ticks 44 and 404 are block patches that run right after a
+    // pending transform; incremental finish now refreshes the pending
+    // transform, so #mover x is 21 (was stale 22) and 26 (was stale 27).
+    assert_eq!(measured, "[5400,345824525]");
     assert!(page.take_errors().is_empty());
 }
 

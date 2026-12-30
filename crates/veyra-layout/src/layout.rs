@@ -2344,7 +2344,10 @@ fn finish_tree_text_incremental(
             }
         }
         let mut prepatched_refreshed = false;
-        if shift.is_some() && !tree.prepatched_transforms.is_empty() {
+        // A pending transform must be refreshed on every incremental finish,
+        // not only when rows shift: otherwise the stale derived rect stays in
+        // tree.boxes after prepatched_transforms is cleared.
+        if !tree.prepatched_transforms.is_empty() {
             let nodes = tree.prepatched_transforms.clone();
             let mut paths = Vec::with_capacity(nodes.len());
             for n in &nodes {
