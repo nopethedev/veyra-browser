@@ -67,6 +67,10 @@ pub struct Node {
     pub generated: bool,
     /// Version of child-list mutations inside this node's subtree.
     subtree_epoch: u64,
+    /// Version of attribute writes and child-list mutations inside this
+    /// node's subtree. A style subtree cache stores this to prove that no
+    /// element below it changed without walking the subtree.
+    style_epoch: u64,
 }
 
 impl Node {
@@ -177,6 +181,7 @@ impl Document {
             source_line: 0,
             generated: false,
             subtree_epoch: 0,
+            style_epoch: 0,
         });
         id
     }
@@ -224,8 +229,26 @@ impl Document {
         while let Some(n) = cur {
             let Some(node) = self.nodes.get_mut(n.index()) else { break };
             node.subtree_epoch = node.subtree_epoch.wrapping_add(1);
+            node.style_epoch = node.style_epoch.wrapping_add(1);
             cur = node.parent;
         }
+    }
+
+    /// Records an attribute write at `node` and every ancestor whose subtree
+    /// contains it.
+    fn bump_style_epoch_at(&mut self, node: NodeId) {
+        let mut cur = Some(node);
+        while let Some(n) = cur {
+            let Some(node) = self.nodes.get_mut(n.index()) else { break };
+            node.style_epoch = node.style_epoch.wrapping_add(1);
+            cur = node.parent;
+        }
+    }
+
+    /// Version of attribute writes and child-list mutations inside `node`'s
+    /// DOM subtree.
+    pub fn style_epoch(&self, node: NodeId) -> u64 {
+        self.node(node).map_or(0, |n| n.style_epoch)
     }
 
     /// Changes whenever any node's child list, shadow tree or slot assignment
@@ -698,6 +721,7 @@ impl Document {
         }
         self.next_attr_epoch = self.next_attr_epoch.wrapping_add(1);
         self.attr_epochs.insert(node, self.next_attr_epoch);
+        self.bump_style_epoch_at(node);
     }
 
     pub fn remove_attr(&mut self, node: NodeId, name: &str) {
@@ -706,6 +730,7 @@ impl Document {
         }
         self.next_attr_epoch = self.next_attr_epoch.wrapping_add(1);
         self.attr_epochs.insert(node, self.next_attr_epoch);
+        self.bump_style_epoch_at(node);
     }
 
     /// Version of `node`'s tag and attribute set. Changes on every attribute

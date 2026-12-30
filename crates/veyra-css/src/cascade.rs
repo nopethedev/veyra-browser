@@ -10,6 +10,15 @@ use veyra_dom::selector::{CompoundSelector, PseudoClass, SiblingPosition, Simple
 use veyra_dom::{matcher, Combinator, Document, MatchContext, NodeId, Selector, Specificity};
 use veyra_common::Size;
 
+static STYLE_CHILD_SUBTREE_SKIPS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// Number of descendant subtrees skipped by `style_children` because the
+/// parent's memo key id and the DOM subtree epochs proved nothing changed.
+pub fn style_children_skip_count() -> u64 {
+    STYLE_CHILD_SUBTREE_SKIPS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 use crate::parser::{
     media_matches, parse_declarations, parse_stylesheet, ContainerQuery, Declaration, MediaCondition,
     Origin, StyleRule, Stylesheet,
@@ -1103,6 +1112,14 @@ pub struct StyleEngine {
     /// Exact because it is dropped whenever the facts a key holds change (see
     /// `invalidate_keys`), not verified on read.
     node_keys: HashMap<NodeId, u32, FxBuild>,
+    /// Per element: the proof that its whole subtree can be skipped in
+    /// `style_children`. Holds (DOM style epoch, shadow epoch, memo key id of
+    /// the element, number of elements below it) recorded when the subtree was
+    /// last styled in full. A skip needs every field to still match.
+    clean_subtrees: HashMap<NodeId, (u64, u64, u32, u64), FxBuild>,
+    /// True inside `compute()`, which clears `styles` and `pseudo` before the
+    /// walk. Skipping a child subtree there would leave its styles missing.
+    in_full_pass: bool,
     /// The document base a cached style may have resolved a URL against.
     memo_base: Option<Url>,
     /// Set when the document uses a query container: `cq` units resolve
@@ -1425,6 +1442,8 @@ impl StyleEngine {
             fact_hashes: HashMap::default(),
             next_style_key: 0,
             node_keys: HashMap::default(),
+            clean_subtrees: HashMap::default(),
+            in_full_pass: false,
             memo_base: None,
             memo_unsafe: false,
             memo_resets: 0,
@@ -3474,6 +3493,7 @@ impl StyleEngine {
         self.memo_entries = 0;
         self.fact_hashes.clear();
         self.node_keys.clear();
+        self.clean_subtrees.clear();
         self.next_style_key = 0;
         self.memo_resets += 1;
     }
@@ -3945,6 +3965,7 @@ impl StyleEngine {
         self.styles.clear();
         self.pseudo.clear();
         self.style_changes_all = true;
+        self.in_full_pass = true;
         self.changed_style_nodes.clear();
         self.changed_style_pseudos.clear();
         self.stats = self.collect_stats();
@@ -3970,6 +3991,7 @@ impl StyleEngine {
         let prev_cq = crate::values::set_container_size(self.media.viewport.w, self.media.viewport.h);
         let Some(html) = doc.document_element() else {
             crate::values::set_container_size(prev_cq.0, prev_cq.1);
+            self.in_full_pass = false;
             self.stats.ms = started.elapsed().as_millis() as u64;
             return;
         };
@@ -3994,6 +4016,7 @@ impl StyleEngine {
         self.compute_pseudos(doc, html, &root_style);
         self.style_children(doc, html, &root_style, root_key, self.media.viewport.w);
         self.style_shadow_trees(doc);
+        self.in_full_pass = false;
         crate::values::set_container_size(prev_cq.0, prev_cq.1);
         self.stats.ms = started.elapsed().as_millis() as u64;
         let _ = Display::Block;
@@ -4274,7 +4297,8 @@ impl StyleEngine {
         parent_style: &Rc<ComputedStyle>,
         parent_key: Option<u32>,
         parent_content_w: f32,
-    ) {
+    ) -> u64 {
+        let mut subtree_elements = 0u64;
         let raw: &[NodeId] = doc.children(parent);
         let all_elements = raw.iter().all(|c| doc.is_element(*c));
         let mut owned: Vec<NodeId> = Vec::new();
@@ -4345,6 +4369,27 @@ impl StyleEngine {
                 self.styled(doc, child, parent_style, parent_key, parent_key.is_some(), pos);
             self.put_style(child, style.clone());
             self.stats.elements += 1;
+            subtree_elements += 1;
+            // The child was served from the memo under the same key id, and
+            // nothing in its DOM subtree or any shadow tree changed since its
+            // subtree was last styled in full. Its descendant styles, pseudo
+            // styles and keys are still in place, so skip the whole subtree.
+            if let Some(cid) = child_key {
+                if let Some(&(se, she, old_id, below)) = self.clean_subtrees.get(&child) {
+                    if !self.in_full_pass
+                        && old_id == cid
+                        && se == doc.style_epoch(child)
+                        && she == doc.shadow_epoch()
+                        && doc.shadow_root(child).is_none()
+                        && style.container_type == ContainerType::Normal
+                    {
+                        STYLE_CHILD_SUBTREE_SKIPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        self.stats.elements += below as usize;
+                        subtree_elements += below;
+                        continue;
+                    }
+                }
+            }
             // Descendants of a query container resolve `cqw`/`cqh` against its
             // size, so publish the container's size for the subtree.
             let content_w = content_width_of(&style, parent_content_w);
@@ -4367,20 +4412,29 @@ impl StyleEngine {
                 Some(current)
             };
             self.compute_pseudos(doc, child, &style);
-            self.style_children(doc, child, &style, child_key, content_w);
+            let below = self.style_children(doc, child, &style, child_key, content_w);
+            subtree_elements += below;
             // Shadow content inherits from its host and must be styled while
             // the host is known. A separate pass over the shadow-root map
             // visits nested roots in hash order, so a root whose host lives
             // inside another shadow tree could be reached before that host had
-            // a style and then be skipped entirely (YouTube's Polymer element
+            // a style and then been skipped entirely (YouTube's Polymer element
             // tree lost its scoped styles that way).
             if let Some(root) = doc.shadow_root(child) {
-                self.style_children(doc, root, &style, None, content_w);
+                let shadow_below = self.style_children(doc, root, &style, None, content_w);
+                subtree_elements += shadow_below;
+                let _ = shadow_below;
+            } else if let Some(cid) = child_key {
+                self.clean_subtrees.insert(
+                    child,
+                    (doc.style_epoch(child), doc.shadow_epoch(), cid, below),
+                );
             }
             if let Some(prev) = prev_cq {
                 crate::values::set_container_size(prev.0, prev.1);
             }
         }
+        subtree_elements
     }
 
     /// Whether `@container` rules guarded by `cq` apply to `node`: the nearest

@@ -855,6 +855,11 @@ pub struct FragmentGroupPlan {
     candidate: Option<NodeId>,
     key_hash: u64,
     child_count: usize,
+    /// Resolved direct-child index for each old text/image fragment. A plan
+    /// hit re-checks these live against the DOM, so no global epoch is needed
+    /// in the key and unrelated DOM changes do not throw the plan away.
+    text_child: Rc<[u32]>,
+    image_child: Rc<[u32]>,
     /// Per-child contiguous text run `[start, end)` when the whole grouping
     /// is contiguous; otherwise the chain arrays below are used.
     runs_ok: bool,
@@ -5981,10 +5986,10 @@ fn try_patch_block_children(
         // chains instead of one heap Vec per child (400 allocations a patch
         // on a tall scroll container). Order within each child stays ascending.
         let child_count = candidate.children.len();
-        // The plan key hashes the candidate's child nodes, each direct child's
-        // DOM subtree epoch, and the old fragment keys. A hit proves the
-        // grouping is unchanged without a per-fragment validation walk or
-        // keeping duplicate key arrays in the plan.
+        // The plan key hashes the candidate's child nodes and the old fragment
+        // keys. A hit re-checks each cached direct-child resolution live
+        // against the DOM, so any reparenting or child-list change is caught
+        // without a global epoch that unrelated mutations would bump.
         let mut key_hash: u64 = 1469598103934665603;
         let mut mix = |v: u32| {
             key_hash ^= v as u64;
@@ -5992,12 +5997,9 @@ fn try_patch_block_children(
         };
         mix(node.0);
         mix(child_count as u32);
-        mix(doc.child_epoch() as u32);
-        mix(doc.shadow_epoch() as u32);
         for c in &candidate.children {
             if let Some(cn) = c.node {
                 mix(cn.0);
-                mix(doc.subtree_epoch(cn) as u32);
             } else {
                 mix(u32::MAX);
             }
@@ -6010,17 +6012,6 @@ fn try_patch_block_children(
         mix(old_images.len() as u32);
         for im in old_images {
             mix(im.node.0);
-        }
-        let mut hit_idx: Option<usize> = None;
-        for pi in 0..plans.len() {
-            let plan = &plans[pi];
-            if plan.key_hash == key_hash
-                && plan.candidate == Some(node)
-                && plan.child_count == child_count
-            {
-                hit_idx = Some(pi);
-                break;
-            }
         }
         // Group old text/image runs under their direct child with index
         // chains. The layout owner is the nearest inline ancestor, so for the
@@ -6042,6 +6033,40 @@ fn try_patch_block_children(
                 direct_child(start)
             })
         };
+        let mut hit_idx: Option<usize> = None;
+        for pi in 0..plans.len() {
+            let plan = &plans[pi];
+            if plan.key_hash == key_hash
+                && plan.candidate == Some(node)
+                && plan.child_count == child_count
+                && plan.text_child.len() == old_texts.len()
+                && plan.image_child.len() == old_images.len()
+            {
+                // Prove the cached grouping still matches the live DOM: each
+                // old fragment must resolve to the same direct child now.
+                let mut ok = true;
+                for (ti, t) in old_texts.iter().enumerate() {
+                    let live = fragment_child(t).map_or(u32::MAX, |i| i as u32);
+                    if plan.text_child[ti] != live {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    for (ii, im) in old_images.iter().enumerate() {
+                        let live = direct_child(im.node).map_or(u32::MAX, |i| i as u32);
+                        if plan.image_child[ii] != live {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if ok {
+                    hit_idx = Some(pi);
+                    break;
+                }
+            }
+        }
         let (
             runs_ok,
             text_start,
@@ -6072,11 +6097,13 @@ fn try_patch_block_children(
         } else {
             let mut text_start = vec![u32::MAX; child_count];
             let mut text_end = vec![0u32; child_count];
+            let mut text_child = vec![u32::MAX; old_texts.len()];
             let mut runs_ok = true;
             let mut last_child: i32 = -1;
             let mut last_ti: usize = 0;
             for (ti, t) in old_texts.iter().enumerate() {
                 if let Some(i) = fragment_child(t) {
+                    text_child[ti] = i as u32;
                     if text_start[i] == u32::MAX {
                         text_start[i] = ti as u32;
                     } else if last_child != i as i32 {
@@ -6114,10 +6141,12 @@ fn try_patch_block_children(
             let mut image_head = vec![usize::MAX; child_count];
             let mut image_tail = vec![usize::MAX; child_count];
             let mut image_next = Vec::new();
+            let mut image_child = vec![u32::MAX; old_images.len()];
             if !old_images.is_empty() {
                 image_next = vec![usize::MAX; old_images.len()];
                 for (ii, im) in old_images.iter().enumerate() {
                     if let Some(i) = direct_child(im.node) {
+                        image_child[ii] = i as u32;
                         let tail = image_tail[i];
                         if tail == usize::MAX {
                             image_head[i] = ii;
@@ -6135,12 +6164,16 @@ fn try_patch_block_children(
             let text_next: Rc<[usize]> = Rc::from(text_next);
             let image_head: Rc<[usize]> = Rc::from(image_head);
             let image_next: Rc<[usize]> = Rc::from(image_next);
+            let text_child: Rc<[u32]> = Rc::from(text_child);
+            let image_child: Rc<[u32]> = Rc::from(image_child);
             plans.insert(
                 0,
                 FragmentGroupPlan {
                     candidate: Some(node),
                     key_hash,
                     child_count,
+                    text_child,
+                    image_child,
                     runs_ok,
                     text_start: Rc::clone(&text_start),
                     text_end: Rc::clone(&text_end),

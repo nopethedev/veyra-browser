@@ -6511,3 +6511,45 @@ The [live pairs](../artifacts/youtube/r156/live-summary.txt) yielded a wall
 median of 45,936.65 ms (spread 17,143.40) on base and 44,672.65 (22,860.50)
 on r156. The 1,264 ms improvement is within the spread. Alpha.5 remains
 on hold. Base pair 10 needed a retry for three recommendations.
+
+## r178 layout: group-plan validation and style subtree skip (2026-12-30)
+
+The branch `r177-cut` stays at `9c943389` plus the r178 commits. Local `main`
+stays `15aca54`; nothing was pushed.
+
+- **Profile of `9c943389`.** On the geometry fixture the largest remaining
+  flush pieces were incremental `finish_tree_text_incremental` 3.01 ms,
+  the child loop in `try_patch_block_children` 2.97 ms, unattributed layout
+  work 2.82 ms, the full-document layout 2.70 ms, fragment grouping 1.50 ms,
+  full `finish_tree` 1.43 ms and post-patch swap/paths/text 1.22 ms
+  (`artifacts/youtube/r178/profile-accounting.tsv`).
+- **Group plan validation.** The r177 plan key mixed the document-wide
+  `child_epoch` and `shadow_epoch`, so `patch_group_skips` was 0 of 104
+  calls. The plan now stores each old fragment's resolved direct-child index
+  and validates it live against the DOM on a hash hit. Skips rose to 47 of
+  104 calls; grouping cost changed only from 1.50 to 1.50 ms.
+- **Style subtree skip.** `style_children` now skips a child subtree when its
+  memo key id, per-subtree `style_epoch` (new DOM epoch bumped on attribute
+  writes and child-list changes at the node and its ancestors) and the shadow
+  epoch match the stamp from the last full style of that subtree. The skip is
+off in `compute()`, which clears the style maps, and for shadow hosts and
+  query containers. `style_children_skips` is 112 per fixture run and
+  instrumented `restyle_dirty` recalc fell from 26.2 to 15.7 ms per fixture.
+- **Gate (base `15aca54`, branch r178, `flush_ms`, load1 <= 1.3, 30 clean
+  pairs per block).** Block 1: base 22.124 / 23.704 / spread 3.853, branch
+  16.191 / 18.389 / spread 4.559, paired median -5.334, 30/30 negative,
+  p 1.86e-9; rule (a) pass, rule (b) pass. Block 2: paired median -5.121,
+  28/30 negative, p 8.68e-7; rule (a) fail (spread 15.8), rule (b) pass.
+  Block 3: paired median -6.709, 30/30 negative, p 1.86e-9; rule (a) fail
+  (spread 21.9), rule (b) pass. The r178 cuts alone, against `9c943389`,
+  showed no flush change (one block: median +0.211 ms, 13/30 negative, p 0.58).
+- **Functional gates.** cargo test --workspace 941 passed / 0 failed /
+  1 ignored (one run overlapped a release build and hit the known
+  timing-sensitive shared-worker test; it passed 3/3 isolated and in the
+  clean workspace run); conformance 155/155; testsite 164/164 both engines;
+  checksum -1171028155; offline 9 runs per fixture, 27,611 and 24,039 boxes,
+  paint diff 0, errors 0; live watch-page pairs in `artifacts/youtube/r178`.
+- **Left:** the child loop for dirty rows, the incremental finish walk and
+  text-ink rebuild, full-document layout, and in-place box path updates. The
+  style subtree skip needs a live-page timing check; the flush metric did not
+  move from it.
