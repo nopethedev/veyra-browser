@@ -6986,3 +6986,10 @@ updates to every access; not done safely in this turn. Size stays 3064 B; RAM
 table unchanged from r209 (blank 42, light 40, 10 tabs 137, watch 77 MB).
 Layout r204 parked. Next: move grid/anchor/mask/animation/transition/timeline/
 background/shadow collections into one Rc side table.
+
+## r211 memory: StyleExtras recon, no code landed (2026-12-30)
+
+42 rare collection fields (~520 refs, 12 constructors) need Rc side-table +
+Deref reads and copy-on-write writes. Not completed in budget; tree clean at
+`a62f92eb`, ComputedStyle 3064 B, r209 RAM table unchanged. Stage 1 plan in
+artifacts/youtube/r211/README.md.
