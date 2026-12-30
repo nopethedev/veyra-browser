@@ -6861,3 +6861,7 @@ No code change; tree identical to `e462ab01`.
 `2ca23ab0`: reserve layout_flow children/inline_items (cherry-pick of
 `5f044f8b`). Build passed; checksum 345824525, rows 400, reads 5400. Cuts
 2-4 not built (budget). Next round measures vs `e462ab01`.
+
+## r195 layout: tag string borrow (2026-12-30)
+
+`3b24e4be`: inline replaced-size check uses `doc.tag_name(node)` `&str` directly instead of `to_string()`. Build passed; checksum 345824525, rows 400, reads 5400. No measurement.
