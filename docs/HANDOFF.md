@@ -6848,3 +6848,10 @@ held. Build passed; no gate (prof only).
 HEAD `e462ab01`. Pre-reserved `layout_flow` children/inline_items vecs; paired
 20 pairs median -0.347 ms, 10/20, p 1.0, spreads 17-25 ms; reverted. Shaped
 text cache not implemented. No code change.
+
+## r193 layout: child vec reserve batch, no separation, dropped (2026-12-30)
+
+Parent `e462ab01`. Commit `5f044f8b` (reserve layout_flow vecs) built and
+checksum held; paired 20 pairs median +0.010 ms, 10/20, p 1.0, spreads
+14.7-14.9 ms; dropped. Shaped-text reuse skipped (all 400 row strings unique).
+No code change; tree identical to `e462ab01`.
