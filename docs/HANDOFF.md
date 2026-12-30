@@ -6947,3 +6947,13 @@ Block 1: 24 pairs (time cap), both rules/metrics pass; flush delta -1056.7 ms,
 wall -2178.8 ms, 24/0 neg, p 1.2e-7. Block 2: 23 pairs, rule a FAIL (base
 spread 1613/3433 ms > delta 1437/2931 ms), rule b pass 23/0. Both blocks under
 30 pairs, spread >5 ms re-run needed, full gates not run. Not ready.
+
+## r207 layout: full gates failed; not ready (2026-12-30)
+
+Geometry checksum 345824525 ok. `cargo test --workspace` failed
+`veyra-engine --test flex_multi_dirty_coalesce`
+`two_dirty_roots_promoted_to_same_flex_ancestor_lay_out_once_and_match_full`
+(line 65): expected 1 layout frame for two dirty roots under one flex
+ancestor, got 2. r204 stops the walk at flex containers, so roots that used
+to promote to a shared flex ancestor no longer coalesce. Offline bench and
+watch gate not run. Not ready; tree unchanged (`2ce3d1db`).
