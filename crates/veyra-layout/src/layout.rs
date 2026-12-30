@@ -12298,8 +12298,8 @@ impl<'a> Engine<'a> {
         cb_width: f32,
         forced_avail: Option<f32>,
     ) -> (f32, f32) {
-        let tag = self.doc.tag_name(node).to_string();
-        if is_replaced_tag(&tag) {
+        let tag = self.doc.tag_name(node);
+        if is_replaced_tag(tag) {
             // Percentages resolve against the containing block, not the
             // viewport (`<svg style="width:50%">` in a 500px column is 250px).
             // The token is a border box: an iframe's 300x150 content plus its
