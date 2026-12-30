@@ -7006,3 +7006,11 @@ animation/transition, timeline, grid, anchor, mask.
 22 animation/transition/timeline Vec fields moved into Rc<StyleExtras>.
 ComputedStyle 2928 -> 2400 B (-528). Checksum 345824525; cargo test 941/0/1;
 offline 9/9 both, paint diff 0, errors 0. Remaining: grid, anchor, mask.
+
+## r214 memory: StyleExtras grid/anchor/mask landed (2026-12-30)
+
+28 fields moved into Rc<StyleExtras> (grid, anchor, mask); RTL flip uses
+make_mut. ComputedStyle 2400 -> 1096 B (-1304). Checksum 345824525; cargo test
+941/0/1; offline 9/9 both, paint diff 0, errors 0. Still 72 B over 1024.
+Next: container_name/content/transform_functions/font_family; then
+conformance/testsite/RAM table.

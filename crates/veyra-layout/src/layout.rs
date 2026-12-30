@@ -1397,34 +1397,34 @@ fn row_layout_key(
 fn flip_anchor_style(st: &mut ComputedStyle, inline: bool, block: bool) {
     if inline {
         std::mem::swap(&mut st.left, &mut st.right);
-        let l = st.inset_anchor[3].take();
-        let r = st.inset_anchor[1].take();
-        st.inset_anchor[3] = r.map(|mut f| {
+        let l = Rc::make_mut(&mut st.extras).inset_anchor[3].take();
+        let r = Rc::make_mut(&mut st.extras).inset_anchor[1].take();
+        Rc::make_mut(&mut st.extras).inset_anchor[3] = r.map(|mut f| {
             f.side = f.side.flip_inline();
             f
         });
-        st.inset_anchor[1] = l.map(|mut f| {
+        Rc::make_mut(&mut st.extras).inset_anchor[1] = l.map(|mut f| {
             f.side = f.side.flip_inline();
             f
         });
-        if let Some(a) = st.position_area {
-            st.position_area = Some(a.flip_inline());
+        if let Some(a) = Rc::make_mut(&mut st.extras).position_area {
+            Rc::make_mut(&mut st.extras).position_area = Some(a.flip_inline());
         }
     }
     if block {
         std::mem::swap(&mut st.top, &mut st.bottom);
-        let t = st.inset_anchor[0].take();
-        let b = st.inset_anchor[2].take();
-        st.inset_anchor[0] = b.map(|mut f| {
+        let t = Rc::make_mut(&mut st.extras).inset_anchor[0].take();
+        let b = Rc::make_mut(&mut st.extras).inset_anchor[2].take();
+        Rc::make_mut(&mut st.extras).inset_anchor[0] = b.map(|mut f| {
             f.side = f.side.flip_block();
             f
         });
-        st.inset_anchor[2] = t.map(|mut f| {
+        Rc::make_mut(&mut st.extras).inset_anchor[2] = t.map(|mut f| {
             f.side = f.side.flip_block();
             f
         });
-        if let Some(a) = st.position_area {
-            st.position_area = Some(a.flip_block());
+        if let Some(a) = Rc::make_mut(&mut st.extras).position_area {
+            Rc::make_mut(&mut st.extras).position_area = Some(a.flip_block());
         }
     }
 }

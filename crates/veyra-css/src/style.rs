@@ -409,6 +409,34 @@ pub struct StyleExtras {
     pub transition_durations: Vec<f32>,
     pub transition_delays: Vec<f32>,
     pub transition_timings: Vec<TransitionTiming>,
+    pub grid_columns: Vec<GridTrack>,
+    pub grid_rows: Vec<GridTrack>,
+    pub grid_auto_rows: Vec<GridTrack>,
+    pub grid_auto_columns: Vec<GridTrack>,
+    pub grid_column_lines: Vec<Vec<String>>,
+    pub grid_row_lines: Vec<Vec<String>>,
+    pub grid_subgrid_columns: bool,
+    pub grid_subgrid_rows: bool,
+    pub grid_subgrid_column_lines: Vec<Vec<String>>,
+    pub grid_subgrid_row_lines: Vec<Vec<String>>,
+    pub grid_areas: Vec<Vec<String>>,
+    pub grid_area: Option<String>,
+    pub anchor_names: Vec<String>,
+    pub position_anchor: Option<String>,
+    pub position_area: Option<PositionArea>,
+    pub position_try_fallbacks: Vec<String>,
+    pub inset_anchor: [Option<AnchorFunc>; 4],
+    pub margin_anchor: [Option<AnchorFunc>; 4],
+    pub width_anchor_size: Option<AnchorSizeFunc>,
+    pub height_anchor_size: Option<AnchorSizeFunc>,
+    pub min_width_anchor_size: Option<AnchorSizeFunc>,
+    pub max_width_anchor_size: Option<AnchorSizeFunc>,
+    pub min_height_anchor_size: Option<AnchorSizeFunc>,
+    pub max_height_anchor_size: Option<AnchorSizeFunc>,
+    pub mask_image: Option<Url>,
+    pub mask_size: BackgroundSize,
+    pub mask_position: (Length, Length),
+    pub mask_repeat: BackgroundRepeat,
 }
 
 impl Default for StyleExtras {
@@ -442,6 +470,34 @@ impl Default for StyleExtras {
             transition_durations: Vec::new(),
             transition_delays: Vec::new(),
             transition_timings: Vec::new(),
+            grid_columns: Vec::new(),
+            grid_rows: Vec::new(),
+            grid_auto_rows: Vec::new(),
+            grid_auto_columns: Vec::new(),
+            grid_column_lines: Vec::new(),
+            grid_row_lines: Vec::new(),
+            grid_subgrid_columns: false,
+            grid_subgrid_rows: false,
+            grid_subgrid_column_lines: Vec::new(),
+            grid_subgrid_row_lines: Vec::new(),
+            grid_areas: Vec::new(),
+            grid_area: None,
+            anchor_names: Vec::new(),
+            position_anchor: None,
+            position_area: None,
+            position_try_fallbacks: Vec::new(),
+            inset_anchor: [None, None, None, None],
+            margin_anchor: [None, None, None, None],
+            width_anchor_size: None,
+            height_anchor_size: None,
+            min_width_anchor_size: None,
+            max_width_anchor_size: None,
+            min_height_anchor_size: None,
+            max_height_anchor_size: None,
+            mask_image: None,
+            mask_size: BackgroundSize::Auto,
+            mask_position: (Length::percent(0.0), Length::percent(0.0)),
+            mask_repeat: BackgroundRepeat::Repeat,
         }
     }
 }
@@ -522,47 +578,23 @@ pub struct ComputedStyle {
     pub column_gap_normal: bool,
     pub row_gap: Length,
     pub column_gap: Length,
-    pub grid_columns: Vec<GridTrack>,
-    pub grid_rows: Vec<GridTrack>,
     /// Sizes for rows/columns created by auto-placement.
-    pub grid_auto_rows: Vec<GridTrack>,
-    pub grid_auto_columns: Vec<GridTrack>,
     /// Names declared on each grid line (`[full-start] 1fr [full-end]`), one
     /// entry per line, so `lines.len() == tracks.len() + 1`.
-    pub grid_column_lines: Vec<Vec<String>>,
-    pub grid_row_lines: Vec<Vec<String>>,
     /// `grid-template-columns/rows: subgrid` shares the parent grid's tracks
     /// on that axis. The declared line names after `subgrid` are indexed by
     /// line within the subgrid span.
-    pub grid_subgrid_columns: bool,
-    pub grid_subgrid_rows: bool,
-    pub grid_subgrid_column_lines: Vec<Vec<String>>,
-    pub grid_subgrid_row_lines: Vec<Vec<String>>,
     pub grid_auto_flow: GridAutoFlow,
     pub grid_column_start: GridPlacement,
     pub grid_column_end: GridPlacement,
     pub grid_row_start: GridPlacement,
     pub grid_row_end: GridPlacement,
     /// Named areas from `grid-template-areas`; empty strings are `.` cells.
-    pub grid_areas: Vec<Vec<String>>,
     /// The item's `grid-area` name, if it was placed by name.
-    pub grid_area: Option<String>,
 
     // CSS anchor positioning.
-    pub anchor_names: Vec<String>,
-    pub position_anchor: Option<String>,
-    pub position_area: Option<PositionArea>,
-    pub position_try_fallbacks: Vec<String>,
     /// `anchor()` functions on `top`, `right`, `bottom`, `left` (TRBL order).
-    pub inset_anchor: [Option<AnchorFunc>; 4],
     /// `anchor()` functions on `margin-top`, `-right`, `-bottom`, `-left`.
-    pub margin_anchor: [Option<AnchorFunc>; 4],
-    pub width_anchor_size: Option<AnchorSizeFunc>,
-    pub height_anchor_size: Option<AnchorSizeFunc>,
-    pub min_width_anchor_size: Option<AnchorSizeFunc>,
-    pub max_width_anchor_size: Option<AnchorSizeFunc>,
-    pub min_height_anchor_size: Option<AnchorSizeFunc>,
-    pub max_height_anchor_size: Option<AnchorSizeFunc>,
 
     // Typography.
     pub color: Color,
@@ -635,11 +667,7 @@ pub struct ComputedStyle {
     /// `mask-image`/`-webkit-mask-image`. The engine cannot rasterise masks
     /// yet, so paint code uses this only to stay quiet: an unmasked
     /// `background-color: currentcolor` icon would paint as a solid block.
-    pub mask_image: Option<Url>,
     /// `mask-size`, `mask-position` and `mask-repeat` of the mask image.
-    pub mask_size: BackgroundSize,
-    pub mask_position: (Length, Length),
-    pub mask_repeat: BackgroundRepeat,
     /// `background-repeat` values, one per layer in the declared list. An
     /// empty list means `repeat` for every layer.
     pub background_clip: BackgroundClip,
@@ -1254,10 +1282,6 @@ impl ComputedStyle {
         c.background_clip = self.background_clip;
         c.cursor = self.cursor;
         c.text_decoration_color = self.text_decoration_color;
-        c.mask_image = self.mask_image.clone();
-        c.mask_size = self.mask_size;
-        c.mask_position = self.mask_position;
-        c.mask_repeat = self.mask_repeat;
         c.custom_properties = self.custom_properties.clone();
         c == *self
     }
@@ -1324,35 +1348,11 @@ impl ComputedStyle {
             column_gap_normal: true,
             row_gap: Length::ZERO,
             column_gap: Length::ZERO,
-            grid_columns: Vec::new(),
-            grid_rows: Vec::new(),
-            grid_auto_rows: Vec::new(),
-            grid_auto_columns: Vec::new(),
-            grid_column_lines: Vec::new(),
-            grid_row_lines: Vec::new(),
-            grid_subgrid_columns: false,
-            grid_subgrid_rows: false,
-            grid_subgrid_column_lines: Vec::new(),
-            grid_subgrid_row_lines: Vec::new(),
             grid_auto_flow: GridAutoFlow::Row,
             grid_column_start: GridPlacement::Auto,
             grid_column_end: GridPlacement::Auto,
             grid_row_start: GridPlacement::Auto,
             grid_row_end: GridPlacement::Auto,
-            grid_areas: Vec::new(),
-            grid_area: None,
-            anchor_names: Vec::new(),
-            position_anchor: None,
-            position_area: None,
-            position_try_fallbacks: Vec::new(),
-            inset_anchor: [None, None, None, None],
-            margin_anchor: [None, None, None, None],
-            width_anchor_size: None,
-            height_anchor_size: None,
-            min_width_anchor_size: None,
-            max_width_anchor_size: None,
-            min_height_anchor_size: None,
-            max_height_anchor_size: None,
             color: Color::rgb(0, 0, 0),
             font_family: "DejaVu Sans".into(),
             font_size: 16.0,
@@ -1389,10 +1389,6 @@ impl ComputedStyle {
             direction: Direction::Ltr,
             vertical_align: VerticalAlign::Baseline,
             background_color: Color::TRANSPARENT,
-            mask_image: None,
-            mask_size: BackgroundSize::Auto,
-            mask_position: (Length::percent(0.0), Length::percent(0.0)),
-            mask_repeat: BackgroundRepeat::Repeat,
             background_clip: BackgroundClip::BorderBox,
             background_position: (Length::percent(0.0), Length::percent(0.0)),
             background_fixed: false,
@@ -1621,21 +1617,21 @@ impl ComputedStyle {
                     let fallback = af.fallback.unwrap_or(Length::Auto);
                     if name == "width" {
                         self.width = fallback;
-                        self.width_anchor_size = Some(af);
+                        Rc::make_mut(&mut self.extras).width_anchor_size = Some(af);
                         self.size_declared |= 1;
                     } else {
                         self.height = fallback;
-                        self.height_anchor_size = Some(af);
+                        Rc::make_mut(&mut self.extras).height_anchor_size = Some(af);
                         self.size_declared |= 2;
                     }
                 } else if let Some(l) = intrinsic_size_keyword(v).or_else(|| len(v)) {
                     if name == "width" {
                         self.width = l;
-                        self.width_anchor_size = None;
+                        Rc::make_mut(&mut self.extras).width_anchor_size = None;
                         self.size_declared |= 1;
                     } else {
                         self.height = l;
-                        self.height_anchor_size = None;
+                        Rc::make_mut(&mut self.extras).height_anchor_size = None;
                         self.size_declared |= 2;
                     }
                 }
@@ -1643,49 +1639,49 @@ impl ComputedStyle {
             "min-width" => {
                 if let Some(af) = parse_anchor_size_func(v, self.font_size, ctx.root_font_size, vp) {
                     self.min_width = af.fallback.unwrap_or(Length::Auto);
-                    self.min_width_anchor_size = Some(af);
+                    Rc::make_mut(&mut self.extras).min_width_anchor_size = Some(af);
                 } else {
                     if let Some(l) = intrinsic_size_keyword(v).or_else(|| len(v)) {
                         self.min_width = l;
                     }
-                    self.min_width_anchor_size = None;
+                    Rc::make_mut(&mut self.extras).min_width_anchor_size = None;
                 }
             }
             "max-width" => {
                 if let Some(af) = parse_anchor_size_func(v, self.font_size, ctx.root_font_size, vp) {
                     self.max_width = af.fallback.unwrap_or(Length::Auto);
-                    self.max_width_anchor_size = Some(af);
+                    Rc::make_mut(&mut self.extras).max_width_anchor_size = Some(af);
                 } else {
                     if v == "none" {
                         self.max_width = Length::Auto;
                     } else if let Some(l) = intrinsic_size_keyword(v).or_else(|| len(v)) {
                         self.max_width = l;
                     }
-                    self.max_width_anchor_size = None;
+                    Rc::make_mut(&mut self.extras).max_width_anchor_size = None;
                 }
             }
             "min-height" => {
                 if let Some(af) = parse_anchor_size_func(v, self.font_size, ctx.root_font_size, vp) {
                     self.min_height = af.fallback.unwrap_or(Length::Auto);
-                    self.min_height_anchor_size = Some(af);
+                    Rc::make_mut(&mut self.extras).min_height_anchor_size = Some(af);
                 } else {
                     if let Some(l) = len(v) {
                         self.min_height = l;
                     }
-                    self.min_height_anchor_size = None;
+                    Rc::make_mut(&mut self.extras).min_height_anchor_size = None;
                 }
             }
             "max-height" => {
                 if let Some(af) = parse_anchor_size_func(v, self.font_size, ctx.root_font_size, vp) {
                     self.max_height = af.fallback.unwrap_or(Length::Auto);
-                    self.max_height_anchor_size = Some(af);
+                    Rc::make_mut(&mut self.extras).max_height_anchor_size = Some(af);
                 } else {
                     if v == "none" {
                         self.max_height = Length::Auto;
                     } else if let Some(l) = len(v) {
                         self.max_height = l;
                     }
-                    self.max_height_anchor_size = None;
+                    Rc::make_mut(&mut self.extras).max_height_anchor_size = None;
                 }
             }
             "margin" => {
@@ -1711,7 +1707,7 @@ impl ComputedStyle {
                             left: vals[sides[3]].0,
                         };
                         for (i, s) in sides.iter().enumerate() {
-                            self.margin_anchor[i] = vals[*s].1.clone();
+                            Rc::make_mut(&mut self.extras).margin_anchor[i] = vals[*s].1.clone();
                         }
                     }
                 }
@@ -1727,11 +1723,11 @@ impl ComputedStyle {
                     if let Some(f) = parse_anchor_func(v, self.font_size, ctx.root_font_size, vp) {
                         let l = f.fallback.unwrap_or(Length::Px(0.0));
                         match side { 0 => self.margin.top = l, 1 => self.margin.right = l, 2 => self.margin.bottom = l, _ => self.margin.left = l }
-                        self.margin_anchor[side] = Some(f);
+                        Rc::make_mut(&mut self.extras).margin_anchor[side] = Some(f);
                     }
                 } else if let Some(l) = len(v) {
                     match side { 0 => self.margin.top = l, 1 => self.margin.right = l, 2 => self.margin.bottom = l, _ => self.margin.left = l }
-                    self.margin_anchor[side] = None;
+                    Rc::make_mut(&mut self.extras).margin_anchor[side] = None;
                 }
             }
             "padding" => {
@@ -1877,7 +1873,7 @@ impl ComputedStyle {
                             self.bottom = vals[sides[2]].0;
                             self.left = vals[sides[3]].0;
                             for (i, s) in sides.iter().enumerate() {
-                                self.inset_anchor[i] = vals[*s].1.clone();
+                                Rc::make_mut(&mut self.extras).inset_anchor[i] = vals[*s].1.clone();
                             }
                         }
                     }
@@ -1895,7 +1891,7 @@ impl ComputedStyle {
                             2 => self.bottom = l,
                             _ => self.left = l,
                         }
-                        self.inset_anchor[side] = f;
+                        Rc::make_mut(&mut self.extras).inset_anchor[side] = f;
                     }
                 }
             }
@@ -1942,7 +1938,7 @@ impl ComputedStyle {
                 }
             }
             "mask-image" | "-webkit-mask-image" => {
-                self.mask_image = if v == "none" {
+                Rc::make_mut(&mut self.extras).mask_image = if v == "none" {
                     None
                 } else {
                     crate::parser::parse_url_value(v, &ctx.base_url)
@@ -1950,26 +1946,26 @@ impl ComputedStyle {
             }
             "mask-size" | "-webkit-mask-size" => {
                 let first = split_commas(v).into_iter().next().unwrap_or_default();
-                self.mask_size = parse_background_size(&first, self.font_size, &ctx);
+                Rc::make_mut(&mut self.extras).mask_size = parse_background_size(&first, self.font_size, &ctx);
             }
             "mask-position" | "-webkit-mask-position" => {
                 let first = split_commas(v).into_iter().next().unwrap_or_default();
-                self.mask_position = parse_background_position(&first);
+                Rc::make_mut(&mut self.extras).mask_position = parse_background_position(&first);
             }
             "mask-repeat" | "-webkit-mask-repeat" => {
                 let first = split_commas(v).into_iter().next().unwrap_or_default();
-                self.mask_repeat = parse_background_repeat(&first);
+                Rc::make_mut(&mut self.extras).mask_repeat = parse_background_repeat(&first);
             }
             // `mask: url(icon.svg) no-repeat center / contain`, first layer.
             "mask" | "-webkit-mask" => {
                 let first = split_commas(v).into_iter().next().unwrap_or_default();
-                self.mask_image = match (first.find("url("), first.find(')')) {
+                Rc::make_mut(&mut self.extras).mask_image = match (first.find("url("), first.find(')')) {
                     (Some(a), Some(b)) if b > a => crate::parser::parse_url_value(&first[a..=b], &ctx.base_url),
                     _ => None,
                 };
-                self.mask_size = BackgroundSize::Auto;
-                self.mask_position = (Length::percent(0.0), Length::percent(0.0));
-                self.mask_repeat = BackgroundRepeat::Repeat;
+                Rc::make_mut(&mut self.extras).mask_size = BackgroundSize::Auto;
+                Rc::make_mut(&mut self.extras).mask_position = (Length::percent(0.0), Length::percent(0.0));
+                Rc::make_mut(&mut self.extras).mask_repeat = BackgroundRepeat::Repeat;
                 // Drop the url(...) and read the rest as position / size and
                 // repeat keywords.
                 let rest = match (first.find("url("), first.find(')')) {
@@ -1986,17 +1982,17 @@ impl ComputedStyle {
                     .filter(|t| !repeats.contains(t) && !t.ends_with("-box") && *t != "add" && *t != "alpha" && *t != "luminance")
                     .collect();
                 if let Some(r) = pos_part.split_whitespace().find(|t| repeats.contains(t)) {
-                    self.mask_repeat = parse_background_repeat(r);
+                    Rc::make_mut(&mut self.extras).mask_repeat = parse_background_repeat(r);
                 }
                 if !pos.is_empty() {
-                    self.mask_position = parse_background_position(&pos.join(" "));
+                    Rc::make_mut(&mut self.extras).mask_position = parse_background_position(&pos.join(" "));
                 }
                 if let Some(z) = size_part {
                     let z: Vec<&str> = split_top_level_ws(&z)
                         .into_iter()
                         .filter(|t| !repeats.contains(t) && !t.ends_with("-box"))
                         .collect();
-                    self.mask_size = parse_background_size(&z.join(" "), self.font_size, &ctx);
+                    Rc::make_mut(&mut self.extras).mask_size = parse_background_size(&z.join(" "), self.font_size, &ctx);
                 }
             }
             "background-image" => {
@@ -2534,42 +2530,42 @@ impl ComputedStyle {
                 }
             }
             "grid-template-areas" => {
-                self.grid_areas = parse_grid_areas(v);
+                Rc::make_mut(&mut self.extras).grid_areas = parse_grid_areas(v);
             }
             "grid-template" => {
                 let (rows_part, cols_part) = match v.find('/') {
                     Some(i) => (&v[..i], Some(&v[i + 1..])),
                     None => (v, None),
                 };
-                self.grid_areas = parse_grid_areas(rows_part);
+                Rc::make_mut(&mut self.extras).grid_areas = parse_grid_areas(rows_part);
                 let rows = strip_quoted_strings(rows_part);
                 if let Some(names) = parse_subgrid_value(rows.trim()) {
-                    self.grid_rows = Vec::new();
-                    self.grid_row_lines = Vec::new();
-                    self.grid_subgrid_rows = true;
-                    self.grid_subgrid_row_lines = names;
+                    Rc::make_mut(&mut self.extras).grid_rows = Vec::new();
+                    Rc::make_mut(&mut self.extras).grid_row_lines = Vec::new();
+                    Rc::make_mut(&mut self.extras).grid_subgrid_rows = true;
+                    Rc::make_mut(&mut self.extras).grid_subgrid_row_lines = names;
                 } else if !rows.trim().is_empty() && rows.trim() != "none" {
-                    self.grid_rows = parse_grid_tracks(&rows, self.font_size, ctx.root_font_size, vp);
-                    self.grid_row_lines = parse_grid_line_names(&rows);
-                    self.grid_subgrid_rows = false;
-                    self.grid_subgrid_row_lines = Vec::new();
+                    Rc::make_mut(&mut self.extras).grid_rows = parse_grid_tracks(&rows, self.font_size, ctx.root_font_size, vp);
+                    Rc::make_mut(&mut self.extras).grid_row_lines = parse_grid_line_names(&rows);
+                    Rc::make_mut(&mut self.extras).grid_subgrid_rows = false;
+                    Rc::make_mut(&mut self.extras).grid_subgrid_row_lines = Vec::new();
                 } else {
-                    self.grid_rows = Vec::new();
-                    self.grid_row_lines = Vec::new();
-                    self.grid_subgrid_rows = false;
-                    self.grid_subgrid_row_lines = Vec::new();
+                    Rc::make_mut(&mut self.extras).grid_rows = Vec::new();
+                    Rc::make_mut(&mut self.extras).grid_row_lines = Vec::new();
+                    Rc::make_mut(&mut self.extras).grid_subgrid_rows = false;
+                    Rc::make_mut(&mut self.extras).grid_subgrid_row_lines = Vec::new();
                 }
                 if let Some(cols) = cols_part {
                     if let Some(names) = parse_subgrid_value(cols.trim()) {
-                        self.grid_columns = Vec::new();
-                        self.grid_column_lines = Vec::new();
-                        self.grid_subgrid_columns = true;
-                        self.grid_subgrid_column_lines = names;
+                        Rc::make_mut(&mut self.extras).grid_columns = Vec::new();
+                        Rc::make_mut(&mut self.extras).grid_column_lines = Vec::new();
+                        Rc::make_mut(&mut self.extras).grid_subgrid_columns = true;
+                        Rc::make_mut(&mut self.extras).grid_subgrid_column_lines = names;
                     } else {
-                        self.grid_columns = parse_grid_tracks(cols, self.font_size, ctx.root_font_size, vp);
-                        self.grid_column_lines = parse_grid_line_names(cols);
-                        self.grid_subgrid_columns = false;
-                        self.grid_subgrid_column_lines = Vec::new();
+                        Rc::make_mut(&mut self.extras).grid_columns = parse_grid_tracks(cols, self.font_size, ctx.root_font_size, vp);
+                        Rc::make_mut(&mut self.extras).grid_column_lines = parse_grid_line_names(cols);
+                        Rc::make_mut(&mut self.extras).grid_subgrid_columns = false;
+                        Rc::make_mut(&mut self.extras).grid_subgrid_column_lines = Vec::new();
                     }
                 }
             }
@@ -2577,13 +2573,13 @@ impl ComputedStyle {
                 let parts: Vec<&str> = v.split('/').map(|p| p.trim()).collect();
                 if parts.len() == 1 {
                     let name = parts[0].trim_matches(|c| c == '\'' || c == '"');
-                    self.grid_area = if name.is_empty() || name == "auto" {
+                    Rc::make_mut(&mut self.extras).grid_area = if name.is_empty() || name == "auto" {
                         None
                     } else {
                         Some(name.to_string())
                     };
                 } else {
-                    self.grid_area = None;
+                    Rc::make_mut(&mut self.extras).grid_area = None;
                     self.grid_row_start = parts.first().and_then(|p| GridPlacement::parse(p)).unwrap_or(GridPlacement::Auto);
                     self.grid_column_start = parts.get(1).and_then(|p| GridPlacement::parse(p)).unwrap_or(GridPlacement::Auto);
                     self.grid_row_end = parts.get(2).and_then(|p| GridPlacement::parse(p)).unwrap_or(GridPlacement::Auto);
@@ -2594,33 +2590,33 @@ impl ComputedStyle {
                 let subgrid = parse_subgrid_value(v);
                 if name.ends_with("columns") {
                     if let Some(names) = subgrid {
-                        self.grid_columns = Vec::new();
-                        self.grid_column_lines = Vec::new();
-                        self.grid_subgrid_columns = true;
-                        self.grid_subgrid_column_lines = names;
+                        Rc::make_mut(&mut self.extras).grid_columns = Vec::new();
+                        Rc::make_mut(&mut self.extras).grid_column_lines = Vec::new();
+                        Rc::make_mut(&mut self.extras).grid_subgrid_columns = true;
+                        Rc::make_mut(&mut self.extras).grid_subgrid_column_lines = names;
                     } else {
-                        self.grid_columns = parse_grid_tracks(v, self.font_size, ctx.root_font_size, vp);
-                        self.grid_column_lines = parse_grid_line_names(v);
-                        self.grid_subgrid_columns = false;
-                        self.grid_subgrid_column_lines = Vec::new();
+                        Rc::make_mut(&mut self.extras).grid_columns = parse_grid_tracks(v, self.font_size, ctx.root_font_size, vp);
+                        Rc::make_mut(&mut self.extras).grid_column_lines = parse_grid_line_names(v);
+                        Rc::make_mut(&mut self.extras).grid_subgrid_columns = false;
+                        Rc::make_mut(&mut self.extras).grid_subgrid_column_lines = Vec::new();
                     }
                 } else if let Some(names) = subgrid {
-                    self.grid_rows = Vec::new();
-                    self.grid_row_lines = Vec::new();
-                    self.grid_subgrid_rows = true;
-                    self.grid_subgrid_row_lines = names;
+                    Rc::make_mut(&mut self.extras).grid_rows = Vec::new();
+                    Rc::make_mut(&mut self.extras).grid_row_lines = Vec::new();
+                    Rc::make_mut(&mut self.extras).grid_subgrid_rows = true;
+                    Rc::make_mut(&mut self.extras).grid_subgrid_row_lines = names;
                 } else {
-                    self.grid_rows = parse_grid_tracks(v, self.font_size, ctx.root_font_size, vp);
-                    self.grid_row_lines = parse_grid_line_names(v);
-                    self.grid_subgrid_rows = false;
-                    self.grid_subgrid_row_lines = Vec::new();
+                    Rc::make_mut(&mut self.extras).grid_rows = parse_grid_tracks(v, self.font_size, ctx.root_font_size, vp);
+                    Rc::make_mut(&mut self.extras).grid_row_lines = parse_grid_line_names(v);
+                    Rc::make_mut(&mut self.extras).grid_subgrid_rows = false;
+                    Rc::make_mut(&mut self.extras).grid_subgrid_row_lines = Vec::new();
                 }
             }
             "grid-auto-rows" => {
-                self.grid_auto_rows = parse_grid_tracks(v, self.font_size, ctx.root_font_size, vp);
+                Rc::make_mut(&mut self.extras).grid_auto_rows = parse_grid_tracks(v, self.font_size, ctx.root_font_size, vp);
             }
             "grid-auto-columns" => {
-                self.grid_auto_columns = parse_grid_tracks(v, self.font_size, ctx.root_font_size, vp);
+                Rc::make_mut(&mut self.extras).grid_auto_columns = parse_grid_tracks(v, self.font_size, ctx.root_font_size, vp);
             }
             "justify-items" => {
                 if let Some(a) = Align::parse(v) {
@@ -3053,11 +3049,11 @@ impl ComputedStyle {
                 Rc::make_mut(&mut self.extras).timeline_scope = parse_timeline_names(v);
             }
             "anchor-name" => {
-                self.anchor_names = parse_anchor_name_list(v);
+                Rc::make_mut(&mut self.extras).anchor_names = parse_anchor_name_list(v);
             }
             "position-anchor" => {
                 let low = v.trim().to_ascii_lowercase();
-                self.position_anchor = if low == "auto" || low == "none" {
+                Rc::make_mut(&mut self.extras).position_anchor = if low == "auto" || low == "none" {
                     None
                 } else {
                     parse_anchor_name_list(v).into_iter().next()
@@ -3065,14 +3061,14 @@ impl ComputedStyle {
             }
             "position-area" => {
                 let low = v.trim().to_ascii_lowercase();
-                self.position_area = if low == "none" || low == "auto" {
+                Rc::make_mut(&mut self.extras).position_area = if low == "none" || low == "auto" {
                     None
                 } else {
                     parse_position_area(v)
                 };
             }
             "position-try-fallbacks" | "position-try" => {
-                self.position_try_fallbacks = parse_fallback_list(v);
+                Rc::make_mut(&mut self.extras).position_try_fallbacks = parse_fallback_list(v);
             }
             // Properties we knowingly ignore but do not treat as errors.
             "text-shadow" | "filter" | "backdrop-filter" | "will-change"
@@ -3123,46 +3119,46 @@ impl ComputedStyle {
             "clear" => self.clear = src.clear,
             "width" => {
                 self.width = src.width;
-                self.width_anchor_size = src.width_anchor_size.clone();
+                Rc::make_mut(&mut self.extras).width_anchor_size = src.width_anchor_size.clone();
                 self.size_declared |= src.size_declared & 1;
             }
             "height" => {
                 self.height = src.height;
-                self.height_anchor_size = src.height_anchor_size.clone();
+                Rc::make_mut(&mut self.extras).height_anchor_size = src.height_anchor_size.clone();
                 self.size_declared |= src.size_declared & 2;
             }
             "min-width" => {
                 self.min_width = src.min_width;
-                self.min_width_anchor_size = src.min_width_anchor_size.clone();
+                Rc::make_mut(&mut self.extras).min_width_anchor_size = src.min_width_anchor_size.clone();
             }
             "max-width" => {
                 self.max_width = src.max_width;
-                self.max_width_anchor_size = src.max_width_anchor_size.clone();
+                Rc::make_mut(&mut self.extras).max_width_anchor_size = src.max_width_anchor_size.clone();
             }
             "min-height" => {
                 self.min_height = src.min_height;
-                self.min_height_anchor_size = src.min_height_anchor_size.clone();
+                Rc::make_mut(&mut self.extras).min_height_anchor_size = src.min_height_anchor_size.clone();
             }
             "max-height" => {
                 self.max_height = src.max_height;
-                self.max_height_anchor_size = src.max_height_anchor_size.clone();
+                Rc::make_mut(&mut self.extras).max_height_anchor_size = src.max_height_anchor_size.clone();
             }
             "margin" => self.margin = src.margin,
             "margin-top" => {
                 self.margin.top = src.margin.top;
-                self.margin_anchor[0] = src.margin_anchor[0].clone();
+                Rc::make_mut(&mut self.extras).margin_anchor[0] = src.margin_anchor[0].clone();
             }
             "margin-right" => {
                 self.margin.right = src.margin.right;
-                self.margin_anchor[1] = src.margin_anchor[1].clone();
+                Rc::make_mut(&mut self.extras).margin_anchor[1] = src.margin_anchor[1].clone();
             }
             "margin-bottom" => {
                 self.margin.bottom = src.margin.bottom;
-                self.margin_anchor[2] = src.margin_anchor[2].clone();
+                Rc::make_mut(&mut self.extras).margin_anchor[2] = src.margin_anchor[2].clone();
             }
             "margin-left" => {
                 self.margin.left = src.margin.left;
-                self.margin_anchor[3] = src.margin_anchor[3].clone();
+                Rc::make_mut(&mut self.extras).margin_anchor[3] = src.margin_anchor[3].clone();
             }
             "padding" => self.padding = src.padding,
             "padding-top" => self.padding.top = src.padding.top,
@@ -3184,19 +3180,19 @@ impl ComputedStyle {
             "aspect-ratio" => self.aspect_ratio = src.aspect_ratio,
             "top" => {
                 self.top = src.top;
-                self.inset_anchor[0] = src.inset_anchor[0].clone();
+                Rc::make_mut(&mut self.extras).inset_anchor[0] = src.inset_anchor[0].clone();
             }
             "right" => {
                 self.right = src.right;
-                self.inset_anchor[1] = src.inset_anchor[1].clone();
+                Rc::make_mut(&mut self.extras).inset_anchor[1] = src.inset_anchor[1].clone();
             }
             "bottom" => {
                 self.bottom = src.bottom;
-                self.inset_anchor[2] = src.inset_anchor[2].clone();
+                Rc::make_mut(&mut self.extras).inset_anchor[2] = src.inset_anchor[2].clone();
             }
             "left" => {
                 self.left = src.left;
-                self.inset_anchor[3] = src.inset_anchor[3].clone();
+                Rc::make_mut(&mut self.extras).inset_anchor[3] = src.inset_anchor[3].clone();
             }
             "z-index" => {
                 self.z_index = src.z_index;
@@ -3209,10 +3205,10 @@ impl ComputedStyle {
             "visibility" => self.visibility = src.visibility,
             "color" => self.color = src.color,
             "background-color" => self.background_color = src.background_color,
-            "mask-image" | "-webkit-mask-image" => self.mask_image = src.mask_image.clone(),
-            "mask-size" | "-webkit-mask-size" => self.mask_size = src.mask_size,
-            "mask-position" | "-webkit-mask-position" => self.mask_position = src.mask_position,
-            "mask-repeat" | "-webkit-mask-repeat" => self.mask_repeat = src.mask_repeat,
+            "mask-image" | "-webkit-mask-image" => Rc::make_mut(&mut self.extras).mask_image = src.mask_image.clone(),
+            "mask-size" | "-webkit-mask-size" => Rc::make_mut(&mut self.extras).mask_size = src.mask_size,
+            "mask-position" | "-webkit-mask-position" => Rc::make_mut(&mut self.extras).mask_position = src.mask_position,
+            "mask-repeat" | "-webkit-mask-repeat" => Rc::make_mut(&mut self.extras).mask_repeat = src.mask_repeat,
             "background" => {
                 Rc::make_mut(&mut self.extras).background_layers = src.background_layers.clone();
                 Rc::make_mut(&mut self.extras).background_repeats = src.background_repeats.clone();
@@ -3304,25 +3300,25 @@ impl ComputedStyle {
             "column-count" => self.column_count = src.column_count,
             "column-width" => self.column_width = src.column_width,
             "grid-template-columns" => {
-                self.grid_columns = src.grid_columns.clone();
-                self.grid_column_lines = src.grid_column_lines.clone();
-                self.grid_subgrid_columns = src.grid_subgrid_columns;
-                self.grid_subgrid_column_lines = src.grid_subgrid_column_lines.clone();
+                Rc::make_mut(&mut self.extras).grid_columns = src.grid_columns.clone();
+                Rc::make_mut(&mut self.extras).grid_column_lines = src.grid_column_lines.clone();
+                Rc::make_mut(&mut self.extras).grid_subgrid_columns = src.grid_subgrid_columns;
+                Rc::make_mut(&mut self.extras).grid_subgrid_column_lines = src.grid_subgrid_column_lines.clone();
             }
-            "anchor-name" => self.anchor_names = src.anchor_names.clone(),
-            "position-anchor" => self.position_anchor = src.position_anchor.clone(),
-            "position-area" => self.position_area = src.position_area,
+            "anchor-name" => Rc::make_mut(&mut self.extras).anchor_names = src.anchor_names.clone(),
+            "position-anchor" => Rc::make_mut(&mut self.extras).position_anchor = src.position_anchor.clone(),
+            "position-area" => Rc::make_mut(&mut self.extras).position_area = src.position_area,
             "position-try-fallbacks" | "position-try" => {
-                self.position_try_fallbacks = src.position_try_fallbacks.clone();
+                Rc::make_mut(&mut self.extras).position_try_fallbacks = src.position_try_fallbacks.clone();
             }
             "grid-template-rows" => {
-                self.grid_rows = src.grid_rows.clone();
-                self.grid_row_lines = src.grid_row_lines.clone();
-                self.grid_subgrid_rows = src.grid_subgrid_rows;
-                self.grid_subgrid_row_lines = src.grid_subgrid_row_lines.clone();
+                Rc::make_mut(&mut self.extras).grid_rows = src.grid_rows.clone();
+                Rc::make_mut(&mut self.extras).grid_row_lines = src.grid_row_lines.clone();
+                Rc::make_mut(&mut self.extras).grid_subgrid_rows = src.grid_subgrid_rows;
+                Rc::make_mut(&mut self.extras).grid_subgrid_row_lines = src.grid_subgrid_row_lines.clone();
             }
-            "grid-auto-rows" => self.grid_auto_rows = src.grid_auto_rows.clone(),
-            "grid-auto-columns" => self.grid_auto_columns = src.grid_auto_columns.clone(),
+            "grid-auto-rows" => Rc::make_mut(&mut self.extras).grid_auto_rows = src.grid_auto_rows.clone(),
+            "grid-auto-columns" => Rc::make_mut(&mut self.extras).grid_auto_columns = src.grid_auto_columns.clone(),
             "grid-auto-flow" => self.grid_auto_flow = src.grid_auto_flow,
             "grid-column" => {
                 self.grid_column_start = src.grid_column_start.clone();
