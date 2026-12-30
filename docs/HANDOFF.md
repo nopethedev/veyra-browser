@@ -6595,3 +6595,45 @@ Branch `r177-cut`, parent r178 `b44b02f8`. Unmerged, not pushed.
   400-child vector), the incremental finish walk and text-ink rebuild, and
   full-document layout. Retest this leaf-row fast path against r178 with more
   pairs or a quieter host before merging.
+
+## r180 layout: in-place child patch attempt, reverted; r179-vs-r178 check (2026-12-30)
+
+Branch `r177-cut`, starting commit `f7b838d6` (r179). **No source change
+landed**; the code tree is the r179 tree. Unmerged, not pushed.
+
+- **Attempted cut, reverted.** Tried an in-place same-children patch in
+  `relayout_subtree_single` (mutate the candidate children vector and
+  `tree.texts` in place, then incremental finish) for the dirty-row loop.
+  Rejected and reverted because: (1) single-row height changes already use the
+  cheaper row-level `simple_shift_patch` path, while an in-place container
+  patch had to finish the 400-child container (~115 µs per call, slower);
+  (2) the multi-row bursts follow a pending transform, where incremental
+  finish refreshes `#mover` to x=21 instead of the existing build's 22 and
+  changes the checksum; (3) child-list edits (modes 5/6) need insert/remove
+  and fresh-row handling not covered, and a padding-only variant also changed
+  the checksum. `git diff f7b838d6 -- crates/` is empty. Nothing is stubbed.
+- **r179 vs r178 (20 clean pairs, `flush_ms`, load ~0.9).** r178 median
+  14.1045 (spread 1.935), r179 median 13.8945 (spread 2.056), paired median
+  **-0.1005 ms**, 12/20 negative, p 0.503; rules (a) and (b) both fail. The
+  r179 leaf-row fast path is dead weight on this fixture (no separated win).
+- **Gate vs base `15aca54` (unchanged r179 binary, 30 pairs/block).** Block 1:
+  base 18.635 (spread 4.344), branch 13.851 (2.967), paired -4.895, 30/30,
+  p 1.86e-9, (a) pass, (b) pass. Block 2: base 18.578 (2.515), branch 13.527
+  (2.200), paired -4.980, 30/30, p 1.86e-9, (a) pass, (b) pass. Block 3:
+  base 19.087 (13.784), branch 14.337 (8.028), paired -4.792, 30/30,
+  p 1.86e-9, (a) fail, (b) pass. Block 4: base 27.078 (20.991), branch 21.476
+  (19.281), paired -5.521, 28/30, p 8.68e-7, (a) fail, (b) pass (load ~1.0).
+  The drop is the r177/r178 cut; r180 added nothing. Left unmerged.
+- **Full gates (unchanged tree).** cargo test --workspace: run 1 had the known
+  flaky `shared_worker_from_dedicated_worker_and_relative_url` fail (isolated
+  3 runs: pass, pass, fail); clean rerun 941 passed / 0 failed / 1 ignored.
+  Conformance 155/155; testsite 164/164 both engines; checksum -1171028155;
+  offline 9 runs per fixture 27,611 and 24,039 boxes, paint diff 0, errors 0;
+  live watch page 6 runs, all errors 0 and paint diff 0, settled/watch/meta
+  true, recs 4 in 2 runs and recs 3 in 4 runs (page variation); no timing
+  claim.
+- **Left.** A landing in-place child patch must reuse the row-level finish for
+  single rows and handle remove/reinsert children; the transform-refresh
+  difference between full and incremental finish on pending-transform flushes
+  needs to be resolved first. Consider dropping the r179 leaf-row path (no
+  measurable benefit).
