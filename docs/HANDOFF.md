@@ -6855,3 +6855,9 @@ Parent `e462ab01`. Commit `5f044f8b` (reserve layout_flow vecs) built and
 checksum held; paired 20 pairs median +0.010 ms, 10/20, p 1.0, spreads
 14.7-14.9 ms; dropped. Shaped-text reuse skipped (all 400 row strings unique).
 No code change; tree identical to `e462ab01`.
+
+## r194 layout: build-only batch, 1 of 4 commits (2026-12-30)
+
+`2ca23ab0`: reserve layout_flow children/inline_items (cherry-pick of
+`5f044f8b`). Build passed; checksum 345824525, rows 400, reads 5400. Cuts
+2-4 not built (budget). Next round measures vs `e462ab01`.
