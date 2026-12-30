@@ -1,0 +1,58 @@
+{
+ "blank": {
+  "rss": [
+   42,
+   42,
+   42,
+   42,
+   42
+  ],
+  "min": 42,
+  "median": 42,
+  "spread": 0,
+  "detail": "dom nodes=85 images=0 image_bytes=0 MB styles=42 pseudo=4 custom_property_entries=0",
+  "raw": "start rss=7 MB\nloaded rss=37 MB\npumped rss=37 MB\ndom nodes=85 images=0 image_bytes=0 MB styles=42 pseudo=4 custom_property_entries=0\nComputedStyle size = 3064 bytes\npainted rss=42 MB\n"
+ },
+ "light": {
+  "rss": [
+   40,
+   40,
+   40,
+   40,
+   40
+  ],
+  "min": 40,
+  "median": 40,
+  "spread": 0,
+  "detail": "dom nodes=26 images=0 image_bytes=0 MB styles=11 pseudo=0 custom_property_entries=0",
+  "raw": "start rss=7 MB\nloaded rss=36 MB\npumped rss=36 MB\ndom nodes=26 images=0 image_bytes=0 MB styles=11 pseudo=0 custom_property_entries=0\nComputedStyle size = 3064 bytes\npainted rss=40 MB\n"
+ },
+ "heavy": {
+  "rss": [
+   78,
+   78,
+   77,
+   77,
+   77
+  ],
+  "min": 77,
+  "median": 77,
+  "spread": 1,
+  "detail": "dom nodes=6151 images=0 image_bytes=0 MB styles=3946 pseudo=0 custom_property_entries=0",
+  "raw": "start rss=6 MB\nloaded rss=73 MB\npumped rss=73 MB\ndom nodes=6151 images=0 image_bytes=0 MB styles=3946 pseudo=0 custom_property_entries=0\nComputedStyle size = 3064 bytes\npainted rss=77 MB\n"
+ },
+ "video": {
+  "rss": [
+   41,
+   41,
+   41,
+   41,
+   41
+  ],
+  "min": 41,
+  "median": 41,
+  "spread": 0,
+  "detail": "dom nodes=16 images=0 image_bytes=0 MB styles=8 pseudo=0 custom_property_entries=0",
+  "raw": "start rss=6 MB\nloaded rss=36 MB\npumped rss=36 MB\ndom nodes=16 images=0 image_bytes=0 MB styles=8 pseudo=0 custom_property_entries=0\nComputedStyle size = 3064 bytes\npainted rss=41 MB\n"
+ }
+}

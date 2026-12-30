@@ -6967,3 +6967,13 @@ cargo test --workspace 941/0/1; checksum 345824525; offline 9/9 both fixtures,
 paint diff 0, errors 0. Watch debug: 0 html picks, even tick 4-10 ms, single
 run flush 190.8 ms wall 854.0 ms. Watch paired gate block 1 did not finish
 (stopped after 6+ min under host load); not ready to merge yet.
+
+## r209 memory: RAM measurement pass, no cut landed (2026-12-30)
+
+Layout r204 parked (code `8936754d`): correct 941/0/1, checksum 345824525,
+offline 9/9, flush 324.4 ms, wall 1390.3 ms; ready to merge pending paired
+watch gate. RAM RSS medians (5 runs): blank 42 MB, light 40, 10 light tabs
+137, watch_like 77 (spread 1), video page 41 (playback rejects
+NotSupportedError in headless shell; not a playing-video number). Top holds:
+~40 MB base/JS runtime, computed styles >=12.1 MB on watch_like (3946 x
+3064 B), ~9.5 MB marginal per tab. Next: shrink computed-style storage.
