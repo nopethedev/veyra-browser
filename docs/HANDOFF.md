@@ -6804,3 +6804,13 @@ layout_finish_full 1.073 ms/fixture. No code change, no gate rerun.
 HEAD `0452a7bc` (code `cf7713f5`). No cut landed; no gate rerun. Next shape
 to try: batch the reused-child loop in `try_patch_block_children` across
 blocks or prune it with a per-candidate generation tag.
+
+## r188 layout: row-skip generation tag, measured as noise, reverted (2026-12-30)
+
+HEAD `bbfacc41` (code `cf7713f5`). Added `Document::content_epoch()` and a
+block-patch fast path that skips the ~400-row rebuild loop when the plan hit,
+child order, style, content epoch and content rect are unchanged. Checksum
+held. Interleaved best-of-5: `layout_children` 1.898 -> 1.823 (−0.075, noise),
+untouched phases −0.038 to −0.076 in the same direction (drift). Reverted;
+no gate or full-gate rerun since tree identical. Likely the geometry fixture
+patches almost always have a dirty row, so the fast path rarely fires.
