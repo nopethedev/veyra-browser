@@ -6729,3 +6729,30 @@ Branch `r177-cut`, start `ebfe2759`. Unmerged, not pushed; `main` stays
   node-to-text index or persisted ink cache invalidated on shift/splice is the
   next shape. Rule (a) needs quiet windows; host spreads swing 5-29 ms under
   load1 1.3.
+
+## r183 layout: two finish cuts tried and reverted; no code landed (2026-12-30)
+
+Branch `r177-cut`, HEAD `cf7713f5` (r182). No new code commit; not pushed, not
+merged; `main` stays `15aca54`. Checksum stays `345824525`.
+
+- **Attempt 1, old-node remove/mark (0.84 ms target), reverted.** Stopped
+  marking all old nodes in `last_changed_metrics` and marked shifted rigid
+  nodes in the shift helper. Best-of-3 profile: `layout_finish_incr` 1.676 ->
+  2.021 (+0.345), `ft_inc_walk` 0.353 -> 0.551 (+0.197), `ft_inc_remove`
+  0.393 -> 0.400 (+0.006); slower on the touched phase. Reverted.
+- **Attempt 2, sparse text ink for small needed sets (0.73 ms target),
+  reverted.** Sparse `NodeMap` ink when <= 64 nodes needed instead of a dense
+  vector up to the highest node id; scan over 800 runs unchanged. Best-of-4
+  interleaved profile: `ft_inc_text_ink` 0.757 -> 0.693 (-0.065, noise) while
+  untouched phases drifted -10-20% in the same direction, so the run was host
+  drift. Under target; reverted.
+- **No gate or full-gate rerun:** the tree is byte-identical to `cf7713f5`
+  (r182), so the r182 gate (rule (b) 4/4 blocks, rule (a) only quiet block 3:
+  paired -4.801 ms, 30/0, p 1.86e-9) and r182 full gates (cargo 941/0/1,
+  conformance 155/155, testsite 164/164 both, checksum 345824525, offline 9/9
+  each, live 4 runs clean) still apply.
+- **Left.** `ft_inc_remove` is mostly the simple-shift loop over ~400 shifted
+  nodes in 31 flushes, not the mark inserts; bulk-shift that loop. Text ink
+  needs a node-to-text index or a persisted cache invalidated on shift/splice.
+  Host drift needs interleaved best-of measurement; gate rule (a) needs quiet
+  windows.
