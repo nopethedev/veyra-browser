@@ -7030,3 +7030,11 @@ after line-height resolution. watch_like 3946 styles -> 30 unique. cargo test
 941/0/1, checksum 345824525, offline 9/9, conformance 155/155, testsite
 163/164 veyra (WebGL sandbox) + 164/164 chromium. RAM in
 artifacts/youtube/r216/ram.txt.
+
+## r217 memory: breakdown + settled buffer trims (2026-12-30)
+
+Breakdown: light tab delta ~11.3 MB is mostly JS runtime; DOM node store ~3.3 KB,
+styles ~7 KB, layout 7 boxes + duplicate flush_tree. Added shrink_to_fit after
+load for DOM, styles and layout. Background-tab release not done. Partial
+verification: tests interrupted at 522/0 (timeout), checksum 345824525, release
+build ok; offline/conformance/testsite pending. RAM in artifacts/youtube/r217/.

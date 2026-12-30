@@ -1,0 +1,7 @@
+rss_blank=38252 kB rss_loaded=49596 kB delta=11348 kB
+dom nodes=26 node_store_bytes=3300 doc_id_maps_bytes=0
+styles entries=11 unique_values=6 styles_and_maps_bytes=7168
+unique_style_value_bytes=6000
+layout boxes_map=7 box_paths=7 metrics=7 grid_tracks=0 cell_widths=0 row_layouts=0 table_geometry=0 texts=2 images=0
+layout box_tree_nodes=7
+layout_slot_present=true flush_slot_present=true js_heap_objects_unknown

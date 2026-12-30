@@ -2503,6 +2503,23 @@ impl Page {
     /// Loads a page to completion on the calling thread: what the CLI and the
     /// comparison harness want, and what an interactive shell replaces with
     /// `start_load` + `poll_load` so it can keep painting.
+    /// Releases spare capacity in per-tab DOM, style and layout structures
+    /// after a load settles. Content and behavior stay the same.
+    pub fn shrink_memory(&mut self) {
+        let mut s = self.state.borrow_mut();
+        s.doc.shrink_to_fit();
+        s.styles.shrink_to_fit();
+        s.boxes.shrink_to_fit();
+        s.flush_dirty.shrink_to_fit();
+        s.dirty_nodes.shrink_to_fit();
+        s.element_only.shrink_to_fit();
+        s.paint_patch.shrink_to_fit();
+        s.layout_dirty.shrink_to_fit();
+        if let Some((_, t)) = s.flush_tree.as_mut() { t.shrink_to_fit(); }
+        drop(s);
+        if let Some(t) = self.layout.as_mut() { t.shrink_to_fit(); }
+    }
+
     pub fn load_with_client(client: Arc<Client>, url: &str, opts: LoadOptions) -> Page {
         Self::load_inner(client, url, opts, None)
     }
@@ -2558,6 +2575,7 @@ impl Page {
             page.set_frame_budget(Some(Duration::from_millis(ms)));
         }
         while page.poll_load() == LoadStep::Pending {}
+        page.shrink_memory();
         page.load_ms = started.elapsed().as_millis() as u64;
         page.timings.load_ms = page.load_ms;
         page

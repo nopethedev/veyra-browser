@@ -171,6 +171,38 @@ impl Document {
         doc
     }
 
+    /// Releases spare capacity in the node vector and per-node child/attribute
+    /// vectors after a load has settled.
+    pub fn shrink_to_fit(&mut self) {
+        self.nodes.shrink_to_fit();
+        for n in &mut self.nodes {
+            n.children.shrink_to_fit();
+            n.attrs.shrink_to_fit();
+        }
+        self.shadow_roots.shrink_to_fit();
+        self.shady_roots.shrink_to_fit();
+        self.shadow_hosts.shrink_to_fit();
+        self.slot_assignments.shrink_to_fit();
+        self.assigned_slot.shrink_to_fit();
+        self.template_contents.shrink_to_fit();
+    }
+
+    /// Live allocated bytes held by the node store and its id maps.
+    pub fn memory_bytes(&self) -> (usize, usize) {
+        let mut store = self.nodes.capacity() * std::mem::size_of::<Node>();
+        for n in &self.nodes {
+            store += n.children.capacity() * std::mem::size_of::<NodeId>();
+            store += n.attrs.capacity() * std::mem::size_of::<(String, String)>();
+        }
+        let mut maps = self.shadow_roots.capacity() * std::mem::size_of::<(NodeId, NodeId)>();
+        maps += self.shady_roots.capacity() * std::mem::size_of::<(NodeId, NodeId)>();
+        maps += self.shadow_hosts.capacity() * std::mem::size_of::<(NodeId, NodeId)>();
+        maps += self.slot_assignments.capacity() * std::mem::size_of::<(NodeId, Vec<NodeId>)>();
+        maps += self.assigned_slot.capacity() * std::mem::size_of::<(NodeId, NodeId)>();
+        maps += self.template_contents.capacity() * std::mem::size_of::<(NodeId, NodeId)>();
+        (store, maps)
+    }
+
     pub fn alloc(&mut self, node_type: NodeType) -> NodeId {
         let id = NodeId(self.nodes.len() as u32);
         self.nodes.push(Node {

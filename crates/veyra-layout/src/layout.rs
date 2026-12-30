@@ -20305,3 +20305,23 @@ mod tests {
         assert!((b.x - 200.0).abs() < 0.5 && (b.w - 100.0).abs() < 0.5, "remaining fr track {b:?}");
     }
 }
+
+impl LayoutTree {
+    /// Releases spare capacity in the layout maps and buffers once layout has settled.
+    pub fn shrink_to_fit(&mut self) {
+        self.texts.shrink_to_fit();
+        self.images.shrink_to_fit();
+        self.boxes.shrink_to_fit();
+        self.box_paths.shrink_to_fit();
+        for p in self.box_paths.values_mut() { p.shrink_to_fit(); }
+        self.last_changed_boxes.shrink_to_fit();
+        self.last_changed_texts.shrink_to_fit();
+        self.last_changed_metrics.shrink_to_fit();
+        self.metrics.shrink_to_fit();
+        self.grid_tracks.shrink_to_fit();
+        self.cell_widths.shrink_to_fit();
+        self.row_layouts.shrink_to_fit();
+        self.table_geometry.shrink_to_fit();
+        self.line_cache.shrink_to_fit();
+    }
+}

@@ -1624,6 +1624,34 @@ impl StyleEngine {
         }
     }
 
+    /// Drops spare hash-map buckets and style interning buckets after a load.
+    pub fn shrink_to_fit(&mut self) {
+        self.styles.shrink_to_fit();
+        self.pseudo.shrink_to_fit();
+        self.style_intern.shrink_to_fit();
+        for b in self.style_intern.values_mut() { b.shrink_to_fit(); }
+        self.style_cache.shrink_to_fit();
+        for b in self.style_cache.values_mut() { b.shrink_to_fit(); }
+        self.transition_targets.shrink_to_fit();
+        self.fact_hashes.shrink_to_fit();
+        self.node_keys.shrink_to_fit();
+        self.changed_style_nodes.shrink_to_fit();
+        self.changed_style_pseudos.shrink_to_fit();
+    }
+
+    /// Live allocated bytes for the style maps and unique computed values.
+    pub fn memory_bytes(&self) -> (usize, usize) {
+        let mut maps = self.styles.capacity() * std::mem::size_of::<(NodeId, Rc<ComputedStyle>)>();
+        maps += self.pseudo.capacity() * std::mem::size_of::<((NodeId, PseudoElement), Rc<ComputedStyle>)>();
+        maps += self.style_intern.capacity() * std::mem::size_of::<(u64, Vec<Rc<ComputedStyle>>)>();
+        for b in self.style_intern.values() { maps += b.capacity() * std::mem::size_of::<Rc<ComputedStyle>>(); }
+        maps += self.transition_targets.capacity() * std::mem::size_of::<(NodeId, Rc<ComputedStyle>)>();
+        maps += self.fact_hashes.capacity() * std::mem::size_of::<(NodeId, (u64, u64))>();
+        maps += self.node_keys.capacity() * std::mem::size_of::<(NodeId, u32)>();
+        let values = self.style_intern.values().map(|b| b.len()).sum::<usize>() * std::mem::size_of::<ComputedStyle>();
+        (maps + values, values / std::mem::size_of::<ComputedStyle>())
+    }
+
     fn intern_style(&mut self, style: Rc<ComputedStyle>) -> Rc<ComputedStyle> {
         let h = style.fingerprint();
         let bucket = self.style_intern.entry(h).or_default();
