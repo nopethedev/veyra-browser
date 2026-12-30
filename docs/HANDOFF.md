@@ -6783,3 +6783,12 @@ stays `345824525`.
   still apply.
 - **Left:** persisted relative text-ink cache; dense/range shift for
   `ft_inc_remove` simple-shift map updates.
+
+## r185 layout: persisted relative text-ink cache not landed; no code changed (2026-12-30)
+
+Branch `r177-cut`, HEAD `d02c3def` (code identical to r182 `cf7713f5`). No
+code commit; not pushed, not merged; `main` stays `15aca54`; checksum
+`345824525`. The cache design and invalidation rules are recorded in
+`artifacts/youtube/r185/README.md`; the open blocker is filling fresh-row ink
+without a second 800-fragment pass. Tree identical, so r182 gate and full
+gates still apply. No speed claim.
