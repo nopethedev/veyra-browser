@@ -6957,3 +6957,13 @@ Geometry checksum 345824525 ok. `cargo test --workspace` failed
 ancestor, got 2. r204 stops the walk at flex containers, so roots that used
 to promote to a shared flex ancestor no longer coalesce. Offline bench and
 watch gate not run. Not ready; tree unchanged (`2ce3d1db`).
+
+## r208 layout: coalescing fix; full gates pass; watch gate unfinished (2026-12-30)
+
+Code `8936754d`: groups of >=2 candidates that are direct children of the same
+auto-height flex/grid container share that container as one candidate (one
+layout frame); single comment `.line` stays `.line`. flex coalesce test 2/2;
+cargo test --workspace 941/0/1; checksum 345824525; offline 9/9 both fixtures,
+paint diff 0, errors 0. Watch debug: 0 html picks, even tick 4-10 ms, single
+run flush 190.8 ms wall 854.0 ms. Watch paired gate block 1 did not finish
+(stopped after 6+ min under host load); not ready to merge yet.
