@@ -3660,7 +3660,9 @@ pub fn relayout_subtree(
         let mut cp = path.clone();
         let candidate_path = loop {
             let b = box_at(root, &cp).unwrap();
-            let is_block = b.kind == LayoutKind::Block && b.style.display == Display::Block;
+            let is_block = (b.kind == LayoutKind::Block && b.style.display == Display::Block)
+                || (matches!(b.kind, LayoutKind::Flex | LayoutKind::Grid)
+                    && matches!(b.style.display, Display::Flex | Display::Grid));
             let is_table = b.kind == LayoutKind::Table && b.style.display == Display::Table;
             if is_block || is_table {
                 if let Some(node) = b.node {
@@ -6709,7 +6711,9 @@ fn relayout_subtree_single(
     } else {
         loop {
             let b = box_at(root, &candidate_path).unwrap();
-            let is_block = b.kind == LayoutKind::Block && b.style.display == Display::Block;
+            let is_block = (b.kind == LayoutKind::Block && b.style.display == Display::Block)
+                || (matches!(b.kind, LayoutKind::Flex | LayoutKind::Grid)
+                    && matches!(b.style.display, Display::Flex | Display::Grid));
             let is_table = b.kind == LayoutKind::Table && b.style.display == Display::Table;
             if is_block || is_table {
                 break b;
@@ -7444,6 +7448,14 @@ fn relayout_subtree_single(
                 break;
             }
             let child_index = *cur.last().unwrap();
+            let flex_col = parent.kind == LayoutKind::Flex
+                && matches!(parent.style.display, Display::Flex | Display::InlineFlex)
+                && parent.style.flex_direction == FlexDirection::Column;
+            let flex_row = parent.kind == LayoutKind::Flex
+                && matches!(parent.style.display, Display::Flex | Display::InlineFlex)
+                && parent.style.flex_direction == FlexDirection::Row;
+            let mut no_sibling_shift = false;
+            let mut flex_absorb = false;
             if parent.kind != LayoutKind::Block || parent.style.display != Display::Block {
                 // A non-block ancestor can absorb a child height change only
                 // when its own box size does not depend on the dirty subtree:
@@ -7476,6 +7488,62 @@ fn relayout_subtree_single(
                         && new_box.rect.right() <= pc.right() + 0.5
                         && new_box.rect.bottom() + new_box.margin.bottom <= pc.bottom() + 0.5;
                     absorb = if table_cell { fits } else { fits || parent.style.clips_children() };
+                }
+                let mut flex_ok = false;
+                if flex_col || flex_row {
+                    let parent_in_flex_col = parent_path.len() >= 2 && {
+                        let gp = &parent_path[..parent_path.len() - 1];
+                        box_at(root, gp).is_some_and(|g| {
+                            g.kind == LayoutKind::Flex
+                                && g.style.flex_direction == FlexDirection::Column
+                        })
+                    };
+                    if flex_row {
+                        // Row: following siblings keep their x and y unless the
+                        // row's cross size grows. Height propagates only when
+                        // this child drives the row height.
+                        let child_old_h = box_at(root, &cur)
+                            .map_or(new_box.rect.h, |b| b.rect.h);
+                        let driven = (parent.content.h - child_old_h).abs() < 0.5;
+                        if driven {
+                            no_sibling_shift = true;
+                            flex_ok = true;
+                        } else if delta.abs() < 0.5 {
+                            no_sibling_shift = true;
+                            flex_absorb = true;
+                            flex_ok = true;
+                        }
+                    } else {
+                        // Column: following siblings shift down; a flex item
+                        // whose used height is fixed by its parent absorbs.
+                        flex_ok = true;
+                        if parent_in_flex_col
+                            && parent.style.height.is_auto()
+                            && parent.style.flex_grow > 0.0
+                            && parent.style.flex_shrink > 0.0
+                            && parent.style.min_height == veyra_css::Length::Px(0.0)
+                        {
+                            flex_absorb = true;
+                        }
+                    }
+                    if flex_ok {
+                        levels.push((parent_path.clone(), child_index));
+                        if !flex_absorb && parent.style.height.is_auto() && !parent_path.is_empty() {
+                            heights.push(parent_path.clone());
+                        }
+                        if flex_absorb || !parent.style.height.is_auto() {
+                            break;
+                        }
+                        // Row: siblings do not shift; rewrite the last level so
+                        // the shift loop skips following siblings.
+                        if no_sibling_shift {
+                            if let Some(last) = levels.last_mut() {
+                                last.1 = parent.children.len().saturating_sub(1);
+                            }
+                        }
+                        cur = parent_path;
+                        continue;
+                    }
                 }
                 if !absorb {
                     if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {

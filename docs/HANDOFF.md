@@ -6923,3 +6923,12 @@ Allowing auto-height flex column `.body` alone is unsafe: the walk then hits
 `.comment` (flex row, must not shift siblings in y) and `#comments` (flex
 column, used height fixed but style height auto). Needs direction-aware flex
 ancestor walk. No edit; tree unchanged (`e462ab01`).
+
+## r204 layout: direction-aware flex ancestor walk (2026-12-30)
+
+Candidate walk stops at block-level flex/grid containers; ancestor walk handles
+flex column (shift siblings, grow auto parent), flex row (no y shift, propagate
+only when child drives height), and absorbing grow/shrink min-height:0 flex
+item (#comments). Even ticks accept `.line` 1 box, flush 5-7 ms (was 166-380).
+Checksum 345824525; paint diff 0. Conformance/testsite blocked: no Chromium in
+this sandbox. Bench/gate next.

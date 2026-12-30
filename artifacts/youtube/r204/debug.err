@@ -1,0 +1,306 @@
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 719.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH incremental seq=6104 dirty=3 roots=["span#", "h1#title", "div#"]
+FLUSH layout seq=6104 total_ms=2.1 style_ms=0.0 layout_ms=2.0
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 719.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip alt") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("line") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Px(12.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 62.0, y: 815.0, w: 644.0, h: 16.0 }
+[incremental] candidate <div> id=None w 644.0->644.0 h 16.0->12.0 delta=-4.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 16.0->12.0 delta=-4.0
+FLUSH incremental seq=6109 dirty=3 roots=["span#", "h1#title", "div#"]
+FLUSH layout seq=6109 total_ms=7.2 style_ms=0.0 layout_ms=7.2
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip alt") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("line") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Px(12.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 62.0, y: 815.0, w: 644.0, h: 16.0 }
+[incremental] candidate <div> id=None w 644.0->644.0 h 16.0->12.0 delta=-4.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 16.0->12.0 delta=-4.0
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 907.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH incremental seq=6113 dirty=3 roots=["span#", "div#", "h1#title"]
+FLUSH layout seq=6113 total_ms=1.5 style_ms=0.0 layout_ms=1.4
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 907.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip alt") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("line") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Px(10.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 62.0, y: 1003.0, w: 644.0, h: 16.0 }
+[incremental] candidate <div> id=None w 644.0->644.0 h 16.0->10.0 delta=-6.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 16.0->10.0 delta=-6.0
+FLUSH incremental seq=6118 dirty=3 roots=["span#", "h1#title", "div#"]
+FLUSH layout seq=6118 total_ms=7.5 style_ms=0.0 layout_ms=7.5
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip alt") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("line") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Px(10.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 62.0, y: 1003.0, w: 644.0, h: 16.0 }
+[incremental] candidate <div> id=None w 644.0->644.0 h 16.0->10.0 delta=-6.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 16.0->10.0 delta=-6.0
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1093.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH incremental seq=6122 dirty=3 roots=["span#", "h1#title", "div#"]
+FLUSH layout seq=6122 total_ms=2.6 style_ms=0.0 layout_ms=2.6
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1093.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip alt") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("line") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Px(12.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 62.0, y: 1189.0, w: 644.0, h: 16.0 }
+[incremental] candidate <div> id=None w 644.0->644.0 h 16.0->12.0 delta=-4.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 16.0->12.0 delta=-4.0
+FLUSH incremental seq=6127 dirty=3 roots=["span#", "h1#title", "div#"]
+FLUSH layout seq=6127 total_ms=5.3 style_ms=0.0 layout_ms=5.2
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip alt") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("line") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Px(12.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 62.0, y: 1189.0, w: 644.0, h: 16.0 }
+[incremental] candidate <div> id=None w 644.0->644.0 h 16.0->12.0 delta=-4.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 16.0->12.0 delta=-4.0
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1281.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH incremental seq=6131 dirty=3 roots=["span#", "h1#title", "div#"]
+FLUSH layout seq=6131 total_ms=1.4 style_ms=0.0 layout_ms=1.4
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1281.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip alt") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("line") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Px(10.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 62.0, y: 1377.0, w: 644.0, h: 16.0 }
+[incremental] candidate <div> id=None w 644.0->644.0 h 16.0->10.0 delta=-6.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 16.0->10.0 delta=-6.0
+FLUSH incremental seq=6136 dirty=3 roots=["span#", "div#", "h1#title"]
+FLUSH layout seq=6136 total_ms=5.9 style_ms=0.0 layout_ms=5.8
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip alt") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("line") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Px(10.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 62.0, y: 1377.0, w: 644.0, h: 16.0 }
+[incremental] candidate <div> id=None w 644.0->644.0 h 16.0->10.0 delta=-6.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 16.0->10.0 delta=-6.0
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1467.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH incremental seq=6140 dirty=3 roots=["span#", "h1#title", "div#"]
+FLUSH layout seq=6140 total_ms=1.4 style_ms=0.0 layout_ms=1.4
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1467.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip alt") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->40.0 delta=16.0 boxes=1
+[incremental] bad-ancestor <div> id=Some("meta-row") class=Some("row") kind=Flex display=Flex pos=Static float=None h_auto=true h=Auto ov=Visible/Visible rect=Rect { x: 16.0, y: 453.0, w: 696.0, h: 152.0 }
+[incremental] declined: an ancestor is not a plain block
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <span> id=None class=Some("chip alt") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->40.0 delta=16.0 boxes=1
+[incremental] bad-ancestor <div> id=Some("meta-row") class=Some("row") kind=Flex display=Flex pos=Static float=None h_auto=true h=Auto ov=Visible/Visible rect=Rect { x: 16.0, y: 453.0, w: 696.0, h: 152.0 }
+[incremental] declined: an ancestor is not a plain block
+FLUSH full seq=6145 dirty=3 roots=["span#", "h1#title", "div#"]
+FLUSH layout seq=6145 total_ms=330.6 style_ms=0.0 layout_ms=330.6
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip alt") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->40.0 delta=16.0 boxes=1
+[incremental] bad-ancestor <div> id=Some("meta-row") class=Some("row") kind=Flex display=Flex pos=Static float=None h_auto=true h=Auto ov=Visible/Visible rect=Rect { x: 16.0, y: 453.0, w: 696.0, h: 152.0 }
+[incremental] declined: an ancestor is not a plain block
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <span> id=None class=Some("chip alt") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->40.0 delta=16.0 boxes=1
+[incremental] bad-ancestor <div> id=Some("meta-row") class=Some("row") kind=Flex display=Flex pos=Static float=None h_auto=true h=Auto ov=Visible/Visible rect=Rect { x: 16.0, y: 453.0, w: 696.0, h: 152.0 }
+[incremental] declined: an ancestor is not a plain block
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 72.0, h: 24.0 }
+[incremental] candidate <span> id=None w 72.0->72.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1655.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH incremental seq=6149 dirty=3 roots=["span#", "h1#title", "div#"]
+FLUSH layout seq=6149 total_ms=1.4 style_ms=0.0 layout_ms=1.4
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 72.0, h: 24.0 }
+[incremental] candidate <span> id=None w 72.0->72.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1655.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip alt") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 72.0, h: 24.0 }
+[incremental] candidate <span> id=None w 72.0->72.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("line") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Px(10.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 62.0, y: 1751.0, w: 644.0, h: 16.0 }
+[incremental] candidate <div> id=None w 644.0->644.0 h 16.0->10.0 delta=-6.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 16.0->10.0 delta=-6.0
+FLUSH incremental seq=6154 dirty=3 roots=["span#", "h1#title", "div#"]
+FLUSH layout seq=6154 total_ms=7.0 style_ms=0.0 layout_ms=7.0
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip alt") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 72.0, h: 24.0 }
+[incremental] candidate <span> id=None w 72.0->72.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("line") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Px(10.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 62.0, y: 1751.0, w: 644.0, h: 16.0 }
+[incremental] candidate <div> id=None w 644.0->644.0 h 16.0->10.0 delta=-6.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 16.0->10.0 delta=-6.0
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 72.0, h: 24.0 }
+[incremental] candidate <span> id=None w 72.0->72.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1841.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH incremental seq=6158 dirty=3 roots=["span#", "div#", "h1#title"]
+FLUSH layout seq=6158 total_ms=1.4 style_ms=0.0 layout_ms=1.4
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 72.0, h: 24.0 }
+[incremental] candidate <span> id=None w 72.0->72.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1841.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip alt") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 72.0, h: 24.0 }
+[incremental] candidate <span> id=None w 72.0->72.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("line") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Px(12.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 62.0, y: 1937.0, w: 644.0, h: 16.0 }
+[incremental] candidate <div> id=None w 644.0->644.0 h 16.0->12.0 delta=-4.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 16.0->12.0 delta=-4.0
+FLUSH incremental seq=6163 dirty=3 roots=["span#", "h1#title", "div#"]
+FLUSH layout seq=6163 total_ms=6.1 style_ms=0.0 layout_ms=6.0
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip alt") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 72.0, h: 24.0 }
+[incremental] candidate <span> id=None w 72.0->72.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("line") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Px(12.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 62.0, y: 1937.0, w: 644.0, h: 16.0 }
+[incremental] candidate <div> id=None w 644.0->644.0 h 16.0->12.0 delta=-4.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 16.0->12.0 delta=-4.0
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 72.0, h: 24.0 }
+[incremental] candidate <span> id=None w 72.0->72.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 2029.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH incremental seq=6167 dirty=3 roots=["span#", "h1#title", "div#"]
+FLUSH layout seq=6167 total_ms=1.4 style_ms=0.0 layout_ms=1.4
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 72.0, h: 24.0 }
+[incremental] candidate <span> id=None w 72.0->72.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 2029.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
