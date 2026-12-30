@@ -6883,3 +6883,12 @@ watch_like_bench wall median 5623.8 ms (spread 2958), layout 2691 (48%),
 flush_layout 2300.5, paint 319 (6%); geometry_reads_bench wall 531.8, layout
 3 ms (0.6%), paint 2. Live watch/heavy runs timed out with no valid row.
 No code change; tree identical to `e462ab01`.
+
+## r199 layout: watch_like_bench wall split, no code change (2026-12-30)
+
+5 offline runs, load1 0.65-0.72, medians: wall 7017.6, load 515.9 (script 55,
+style 120, dcl 123), first paint 35.7, settle work 5995.4, scroll 424.1,
+layout 3276 (46.7% of wall; 15 incremental flushes 3007.4, full ~269), paint
+414 (5.9%), evloop 3010. Biggest addressable: the 15 scroll/subtree
+incremental layout flushes (~3.0 s). Next candidate: coalesce/skip
+scroll-driven flushes in the page geometry flush path. Tree unchanged.
