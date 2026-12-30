@@ -387,6 +387,28 @@ pub struct StyleExtras {
     pub background_sizes: Vec<BackgroundSize>,
     pub background_positions: Vec<(Length, Length)>,
     pub box_shadows: Vec<BoxShadow>,
+    pub animation_names: Vec<String>,
+    pub animation_durations: Vec<f32>,
+    pub animation_delays: Vec<f32>,
+    pub animation_iteration_counts: Vec<f32>,
+    pub animation_directions: Vec<AnimationDirection>,
+    pub animation_fill_modes: Vec<AnimationFillMode>,
+    pub animation_play_states: Vec<AnimationPlayState>,
+    pub animation_timings: Vec<TransitionTiming>,
+    pub animation_timelines: Vec<AnimationTimelineSpec>,
+    pub animation_range_starts: Vec<AnimationRangeEdge>,
+    pub animation_range_ends: Vec<AnimationRangeEdge>,
+    pub animation_compositions: Vec<CompositeOperation>,
+    pub timeline_scope: Vec<String>,
+    pub scroll_timeline_names: Vec<String>,
+    pub scroll_timeline_axes: Vec<TimelineAxis>,
+    pub view_timeline_names: Vec<String>,
+    pub view_timeline_axes: Vec<TimelineAxis>,
+    pub view_timeline_insets: Vec<(TimelineInset, TimelineInset)>,
+    pub transition_properties: Vec<String>,
+    pub transition_durations: Vec<f32>,
+    pub transition_delays: Vec<f32>,
+    pub transition_timings: Vec<TransitionTiming>,
 }
 
 impl Default for StyleExtras {
@@ -398,6 +420,28 @@ impl Default for StyleExtras {
             background_sizes: Vec::new(),
             background_positions: Vec::new(),
             box_shadows: Vec::new(),
+            animation_names: Vec::new(),
+            animation_durations: Vec::new(),
+            animation_delays: Vec::new(),
+            animation_iteration_counts: Vec::new(),
+            animation_directions: Vec::new(),
+            animation_fill_modes: Vec::new(),
+            animation_play_states: Vec::new(),
+            animation_timings: Vec::new(),
+            animation_timelines: Vec::new(),
+            animation_range_starts: Vec::new(),
+            animation_range_ends: Vec::new(),
+            animation_compositions: Vec::new(),
+            timeline_scope: Vec::new(),
+            scroll_timeline_names: Vec::new(),
+            scroll_timeline_axes: Vec::new(),
+            view_timeline_names: Vec::new(),
+            view_timeline_axes: Vec::new(),
+            view_timeline_insets: Vec::new(),
+            transition_properties: Vec::new(),
+            transition_durations: Vec::new(),
+            transition_delays: Vec::new(),
+            transition_timings: Vec::new(),
         }
     }
 }
@@ -626,49 +670,27 @@ pub struct ComputedStyle {
     pub transform_origin: (Length, Length),
     /// `animation-name` list. Entries are names, or `none` for a list slot
     /// that runs no animation. An empty list is the initial `none`.
-    pub animation_names: Vec<String>,
     /// `animation-duration` values in milliseconds; empty means `0s`.
-    pub animation_durations: Vec<f32>,
     /// `animation-delay` values in milliseconds; empty means `0s`.
-    pub animation_delays: Vec<f32>,
     /// `animation-iteration-count` values; `f32::INFINITY` for `infinite`.
-    pub animation_iteration_counts: Vec<f32>,
     /// `animation-direction` list; empty means `normal`.
-    pub animation_directions: Vec<AnimationDirection>,
     /// `animation-fill-mode` list; empty means `none`.
-    pub animation_fill_modes: Vec<AnimationFillMode>,
     /// `animation-play-state` list; empty means `running`.
-    pub animation_play_states: Vec<AnimationPlayState>,
     /// `animation-timing-function` list; empty means `ease`.
-    pub animation_timings: Vec<TransitionTiming>,
     /// `animation-timeline` list; empty means `auto`.
-    pub animation_timelines: Vec<AnimationTimelineSpec>,
     /// `animation-range-start` list; empty means `normal`.
-    pub animation_range_starts: Vec<AnimationRangeEdge>,
     /// `animation-range-end` list; empty means `normal`.
-    pub animation_range_ends: Vec<AnimationRangeEdge>,
     /// `animation-composition` per animation slot; empty means `replace`.
-    pub animation_compositions: Vec<CompositeOperation>,
     /// `timeline-scope` custom-ident names declared on this element.
-    pub timeline_scope: Vec<String>,
     /// `scroll-timeline-name` list; empty means `none`.
-    pub scroll_timeline_names: Vec<String>,
     /// `scroll-timeline-axis` list; empty means `block`.
-    pub scroll_timeline_axes: Vec<TimelineAxis>,
     /// `view-timeline-name` list; empty means `none`.
-    pub view_timeline_names: Vec<String>,
     /// `view-timeline-axis` list; empty means `block`.
-    pub view_timeline_axes: Vec<TimelineAxis>,
     /// `view-timeline-inset` list of (start, end) pairs; empty means auto.
-    pub view_timeline_insets: Vec<(TimelineInset, TimelineInset)>,
     /// `transition-property` list; empty means the initial `all`.
-    pub transition_properties: Vec<String>,
     /// `transition-duration` values in milliseconds; empty means `0s`.
-    pub transition_durations: Vec<f32>,
     /// `transition-delay` values in milliseconds; empty means `0s`.
-    pub transition_delays: Vec<f32>,
     /// `transition-timing-function` list; empty means `ease`.
-    pub transition_timings: Vec<TransitionTiming>,
     /// Custom properties in scope. Shared with the parent until this element
     /// changes one: Wikipedia's `:root` defines ~200 variables, and an owned
     /// copy per element cost ~250 MB on a long article.
@@ -1236,21 +1258,6 @@ impl ComputedStyle {
         c.mask_size = self.mask_size;
         c.mask_position = self.mask_position;
         c.mask_repeat = self.mask_repeat;
-        c.transition_properties = self.transition_properties.clone();
-        c.transition_durations = self.transition_durations.clone();
-        c.transition_delays = self.transition_delays.clone();
-        c.transition_timings = self.transition_timings.clone();
-        c.animation_names = self.animation_names.clone();
-        c.animation_durations = self.animation_durations.clone();
-        c.animation_delays = self.animation_delays.clone();
-        c.animation_iteration_counts = self.animation_iteration_counts.clone();
-        c.animation_directions = self.animation_directions.clone();
-        c.animation_fill_modes = self.animation_fill_modes.clone();
-        c.animation_play_states = self.animation_play_states.clone();
-        c.animation_timings = self.animation_timings.clone();
-        c.animation_timelines = self.animation_timelines.clone();
-        c.animation_range_starts = self.animation_range_starts.clone();
-        c.animation_range_ends = self.animation_range_ends.clone();
         c.custom_properties = self.custom_properties.clone();
         c == *self
     }
@@ -1400,28 +1407,6 @@ impl ComputedStyle {
             transform: None,
             transform_functions: Vec::new(),
             transform_origin: (Length::percent(50.0), Length::percent(50.0)),
-            animation_names: Vec::new(),
-            animation_durations: Vec::new(),
-            animation_delays: Vec::new(),
-            animation_iteration_counts: Vec::new(),
-            animation_directions: Vec::new(),
-            animation_fill_modes: Vec::new(),
-            animation_play_states: Vec::new(),
-            animation_timings: Vec::new(),
-            animation_timelines: Vec::new(),
-            animation_range_starts: Vec::new(),
-            animation_range_ends: Vec::new(),
-            animation_compositions: Vec::new(),
-            timeline_scope: Vec::new(),
-            scroll_timeline_names: Vec::new(),
-            scroll_timeline_axes: Vec::new(),
-            view_timeline_names: Vec::new(),
-            view_timeline_axes: Vec::new(),
-            view_timeline_insets: Vec::new(),
-            transition_properties: Vec::new(),
-            transition_durations: Vec::new(),
-            transition_delays: Vec::new(),
-            transition_timings: Vec::new(),
             custom_properties: std::rc::Rc::new(HashMap::new()),
             extras: StyleExtras::empty(),
         }
@@ -2496,7 +2481,7 @@ impl ComputedStyle {
                 parse_flex_shorthand(self, v, ctx);
             }
             "animation-name" => {
-                self.animation_names = split_commas(v)
+                Rc::make_mut(&mut self.extras).animation_names = split_commas(v)
                     .into_iter()
                     .map(|t| t.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
                     .collect();
@@ -2827,7 +2812,7 @@ impl ComputedStyle {
                 }
             }
             "transition-property" => {
-                self.transition_properties = split_commas(v)
+                Rc::make_mut(&mut self.extras).transition_properties = split_commas(v)
                     .into_iter()
                     .map(|p| p.trim().to_ascii_lowercase())
                     .filter(|p| !p.is_empty())
@@ -2839,7 +2824,7 @@ impl ComputedStyle {
                     .filter_map(|t| parse_transition_time_ms(t))
                     .collect();
                 if !list.is_empty() {
-                    self.transition_durations = list;
+                    Rc::make_mut(&mut self.extras).transition_durations = list;
                 }
             }
             "transition-delay" => {
@@ -2848,7 +2833,7 @@ impl ComputedStyle {
                     .filter_map(|t| parse_transition_time_ms(t))
                     .collect();
                 if !list.is_empty() {
-                    self.transition_delays = list;
+                    Rc::make_mut(&mut self.extras).transition_delays = list;
                 }
             }
             "transition-timing-function" => {
@@ -2857,7 +2842,7 @@ impl ComputedStyle {
                     .filter_map(|t| parse_transition_timing(t))
                     .collect();
                 if !list.is_empty() {
-                    self.transition_timings = list;
+                    Rc::make_mut(&mut self.extras).transition_timings = list;
                 }
             }
             "transition-behavior" => {}
@@ -2895,10 +2880,10 @@ impl ComputedStyle {
                     timings.push(timing);
                 }
                 if !props.is_empty() {
-                    self.transition_properties = props;
-                    self.transition_durations = durs;
-                    self.transition_delays = delays;
-                    self.transition_timings = timings;
+                    Rc::make_mut(&mut self.extras).transition_properties = props;
+                    Rc::make_mut(&mut self.extras).transition_durations = durs;
+                    Rc::make_mut(&mut self.extras).transition_delays = delays;
+                    Rc::make_mut(&mut self.extras).transition_timings = timings;
                 }
             }
             "animation-duration" => {
@@ -2908,7 +2893,7 @@ impl ComputedStyle {
                     .map(|ms| ms.max(0.0))
                     .collect();
                 if !list.is_empty() {
-                    self.animation_durations = list;
+                    Rc::make_mut(&mut self.extras).animation_durations = list;
                 }
             }
             "animation-delay" => {
@@ -2917,7 +2902,7 @@ impl ComputedStyle {
                     .filter_map(|t| parse_transition_time_ms(t))
                     .collect();
                 if !list.is_empty() {
-                    self.animation_delays = list;
+                    Rc::make_mut(&mut self.extras).animation_delays = list;
                 }
             }
             "animation-iteration-count" => {
@@ -2933,7 +2918,7 @@ impl ComputedStyle {
                     })
                     .collect();
                 if !list.is_empty() {
-                    self.animation_iteration_counts = list;
+                    Rc::make_mut(&mut self.extras).animation_iteration_counts = list;
                 }
             }
             "animation-direction" => {
@@ -2942,7 +2927,7 @@ impl ComputedStyle {
                     .filter_map(|t| AnimationDirection::parse(t))
                     .collect();
                 if !list.is_empty() {
-                    self.animation_directions = list;
+                    Rc::make_mut(&mut self.extras).animation_directions = list;
                 }
             }
             "animation-fill-mode" => {
@@ -2951,7 +2936,7 @@ impl ComputedStyle {
                     .filter_map(|t| AnimationFillMode::parse(t))
                     .collect();
                 if !list.is_empty() {
-                    self.animation_fill_modes = list;
+                    Rc::make_mut(&mut self.extras).animation_fill_modes = list;
                 }
             }
             "animation-play-state" => {
@@ -2960,7 +2945,7 @@ impl ComputedStyle {
                     .filter_map(|t| AnimationPlayState::parse(t))
                     .collect();
                 if !list.is_empty() {
-                    self.animation_play_states = list;
+                    Rc::make_mut(&mut self.extras).animation_play_states = list;
                 }
             }
             "animation-timing-function" => {
@@ -2969,7 +2954,7 @@ impl ComputedStyle {
                     .filter_map(|t| parse_transition_timing(t))
                     .collect();
                 if !list.is_empty() {
-                    self.animation_timings = list;
+                    Rc::make_mut(&mut self.extras).animation_timings = list;
                 }
             }
             "animation-timeline" => {
@@ -2978,7 +2963,7 @@ impl ComputedStyle {
                     .map(|part| parse_animation_timeline(part))
                     .collect();
                 if !list.is_empty() {
-                    self.animation_timelines = list;
+                    Rc::make_mut(&mut self.extras).animation_timelines = list;
                 }
             }
             "animation-range-start" => {
@@ -2987,7 +2972,7 @@ impl ComputedStyle {
                     .map(|part| parse_range_edge(part, false))
                     .collect();
                 if !list.is_empty() {
-                    self.animation_range_starts = list;
+                    Rc::make_mut(&mut self.extras).animation_range_starts = list;
                 }
             }
             "animation-range-end" => {
@@ -2996,20 +2981,20 @@ impl ComputedStyle {
                     .map(|part| parse_range_edge(part, true))
                     .collect();
                 if !list.is_empty() {
-                    self.animation_range_ends = list;
+                    Rc::make_mut(&mut self.extras).animation_range_ends = list;
                 }
             }
             "animation-range" => {
                 let (starts, ends) = parse_animation_range_shorthand(v);
                 if !starts.is_empty() {
-                    self.animation_range_starts = starts;
+                    Rc::make_mut(&mut self.extras).animation_range_starts = starts;
                 }
                 if !ends.is_empty() {
-                    self.animation_range_ends = ends;
+                    Rc::make_mut(&mut self.extras).animation_range_ends = ends;
                 }
             }
             "scroll-timeline-name" => {
-                self.scroll_timeline_names = parse_timeline_names(v);
+                Rc::make_mut(&mut self.extras).scroll_timeline_names = parse_timeline_names(v);
             }
             "scroll-timeline-axis" => {
                 let list: Vec<TimelineAxis> = split_commas(v)
@@ -3017,18 +3002,18 @@ impl ComputedStyle {
                     .filter_map(|t| TimelineAxis::parse(t))
                     .collect();
                 if !list.is_empty() {
-                    self.scroll_timeline_axes = list;
+                    Rc::make_mut(&mut self.extras).scroll_timeline_axes = list;
                 }
             }
             "scroll-timeline" => {
                 let (names, axes) = parse_timeline_shorthand(v, false);
-                self.scroll_timeline_names = names;
+                Rc::make_mut(&mut self.extras).scroll_timeline_names = names;
                 if !axes.is_empty() {
-                    self.scroll_timeline_axes = axes;
+                    Rc::make_mut(&mut self.extras).scroll_timeline_axes = axes;
                 }
             }
             "view-timeline-name" => {
-                self.view_timeline_names = parse_timeline_names(v);
+                Rc::make_mut(&mut self.extras).view_timeline_names = parse_timeline_names(v);
             }
             "view-timeline-axis" => {
                 let list: Vec<TimelineAxis> = split_commas(v)
@@ -3036,7 +3021,7 @@ impl ComputedStyle {
                     .filter_map(|t| TimelineAxis::parse(t))
                     .collect();
                 if !list.is_empty() {
-                    self.view_timeline_axes = list;
+                    Rc::make_mut(&mut self.extras).view_timeline_axes = list;
                 }
             }
             "view-timeline-inset" => {
@@ -3045,14 +3030,14 @@ impl ComputedStyle {
                     .map(|part| parse_inset_pair(part))
                     .collect();
                 if !list.is_empty() {
-                    self.view_timeline_insets = list;
+                    Rc::make_mut(&mut self.extras).view_timeline_insets = list;
                 }
             }
             "view-timeline" => {
                 let (names, axes) = parse_timeline_shorthand(v, true);
-                self.view_timeline_names = names;
+                Rc::make_mut(&mut self.extras).view_timeline_names = names;
                 if !axes.is_empty() {
-                    self.view_timeline_axes = axes;
+                    Rc::make_mut(&mut self.extras).view_timeline_axes = axes;
                 }
             }
             "animation-composition" => {
@@ -3061,11 +3046,11 @@ impl ComputedStyle {
                     .filter_map(|p| CompositeOperation::parse(p))
                     .collect();
                 if !list.is_empty() {
-                    self.animation_compositions = list;
+                    Rc::make_mut(&mut self.extras).animation_compositions = list;
                 }
             }
             "timeline-scope" => {
-                self.timeline_scope = parse_timeline_names(v);
+                Rc::make_mut(&mut self.extras).timeline_scope = parse_timeline_names(v);
             }
             "anchor-name" => {
                 self.anchor_names = parse_anchor_name_list(v);
@@ -3355,50 +3340,50 @@ impl ComputedStyle {
                 self.transform_functions = src.transform_functions.clone();
             }
             "transform-origin" => self.transform_origin = src.transform_origin,
-            "animation-name" => self.animation_names = src.animation_names.clone(),
-            "animation-duration" => self.animation_durations = src.animation_durations.clone(),
-            "animation-delay" => self.animation_delays = src.animation_delays.clone(),
-            "animation-iteration-count" => self.animation_iteration_counts = src.animation_iteration_counts.clone(),
-            "animation-direction" => self.animation_directions = src.animation_directions.clone(),
-            "animation-fill-mode" => self.animation_fill_modes = src.animation_fill_modes.clone(),
-            "animation-play-state" => self.animation_play_states = src.animation_play_states.clone(),
-            "animation-timing-function" => self.animation_timings = src.animation_timings.clone(),
-            "animation-timeline" => self.animation_timelines = src.animation_timelines.clone(),
-            "animation-range-start" => self.animation_range_starts = src.animation_range_starts.clone(),
-            "animation-range-end" => self.animation_range_ends = src.animation_range_ends.clone(),
+            "animation-name" => Rc::make_mut(&mut self.extras).animation_names = src.animation_names.clone(),
+            "animation-duration" => Rc::make_mut(&mut self.extras).animation_durations = src.animation_durations.clone(),
+            "animation-delay" => Rc::make_mut(&mut self.extras).animation_delays = src.animation_delays.clone(),
+            "animation-iteration-count" => Rc::make_mut(&mut self.extras).animation_iteration_counts = src.animation_iteration_counts.clone(),
+            "animation-direction" => Rc::make_mut(&mut self.extras).animation_directions = src.animation_directions.clone(),
+            "animation-fill-mode" => Rc::make_mut(&mut self.extras).animation_fill_modes = src.animation_fill_modes.clone(),
+            "animation-play-state" => Rc::make_mut(&mut self.extras).animation_play_states = src.animation_play_states.clone(),
+            "animation-timing-function" => Rc::make_mut(&mut self.extras).animation_timings = src.animation_timings.clone(),
+            "animation-timeline" => Rc::make_mut(&mut self.extras).animation_timelines = src.animation_timelines.clone(),
+            "animation-range-start" => Rc::make_mut(&mut self.extras).animation_range_starts = src.animation_range_starts.clone(),
+            "animation-range-end" => Rc::make_mut(&mut self.extras).animation_range_ends = src.animation_range_ends.clone(),
             "animation-range" => {
-                self.animation_range_starts = src.animation_range_starts.clone();
-                self.animation_range_ends = src.animation_range_ends.clone();
+                Rc::make_mut(&mut self.extras).animation_range_starts = src.animation_range_starts.clone();
+                Rc::make_mut(&mut self.extras).animation_range_ends = src.animation_range_ends.clone();
             }
             "animation-composition" => {
-                self.animation_compositions = src.animation_compositions.clone();
+                Rc::make_mut(&mut self.extras).animation_compositions = src.animation_compositions.clone();
             }
-            "timeline-scope" => self.timeline_scope = src.timeline_scope.clone(),
-            "scroll-timeline-name" => self.scroll_timeline_names = src.scroll_timeline_names.clone(),
-            "scroll-timeline-axis" => self.scroll_timeline_axes = src.scroll_timeline_axes.clone(),
+            "timeline-scope" => Rc::make_mut(&mut self.extras).timeline_scope = src.timeline_scope.clone(),
+            "scroll-timeline-name" => Rc::make_mut(&mut self.extras).scroll_timeline_names = src.scroll_timeline_names.clone(),
+            "scroll-timeline-axis" => Rc::make_mut(&mut self.extras).scroll_timeline_axes = src.scroll_timeline_axes.clone(),
             "scroll-timeline" => {
-                self.scroll_timeline_names = src.scroll_timeline_names.clone();
-                self.scroll_timeline_axes = src.scroll_timeline_axes.clone();
+                Rc::make_mut(&mut self.extras).scroll_timeline_names = src.scroll_timeline_names.clone();
+                Rc::make_mut(&mut self.extras).scroll_timeline_axes = src.scroll_timeline_axes.clone();
             }
-            "view-timeline-name" => self.view_timeline_names = src.view_timeline_names.clone(),
-            "view-timeline-axis" => self.view_timeline_axes = src.view_timeline_axes.clone(),
-            "view-timeline-inset" => self.view_timeline_insets = src.view_timeline_insets.clone(),
+            "view-timeline-name" => Rc::make_mut(&mut self.extras).view_timeline_names = src.view_timeline_names.clone(),
+            "view-timeline-axis" => Rc::make_mut(&mut self.extras).view_timeline_axes = src.view_timeline_axes.clone(),
+            "view-timeline-inset" => Rc::make_mut(&mut self.extras).view_timeline_insets = src.view_timeline_insets.clone(),
             "view-timeline" => {
-                self.view_timeline_names = src.view_timeline_names.clone();
-                self.view_timeline_axes = src.view_timeline_axes.clone();
+                Rc::make_mut(&mut self.extras).view_timeline_names = src.view_timeline_names.clone();
+                Rc::make_mut(&mut self.extras).view_timeline_axes = src.view_timeline_axes.clone();
             }
             "animation" => {
-                self.animation_names = src.animation_names.clone();
-                self.animation_durations = src.animation_durations.clone();
-                self.animation_delays = src.animation_delays.clone();
-                self.animation_iteration_counts = src.animation_iteration_counts.clone();
-                self.animation_directions = src.animation_directions.clone();
-                self.animation_fill_modes = src.animation_fill_modes.clone();
-                self.animation_play_states = src.animation_play_states.clone();
-                self.animation_timings = src.animation_timings.clone();
-                self.animation_timelines = src.animation_timelines.clone();
-                self.animation_range_starts = src.animation_range_starts.clone();
-                self.animation_range_ends = src.animation_range_ends.clone();
+                Rc::make_mut(&mut self.extras).animation_names = src.animation_names.clone();
+                Rc::make_mut(&mut self.extras).animation_durations = src.animation_durations.clone();
+                Rc::make_mut(&mut self.extras).animation_delays = src.animation_delays.clone();
+                Rc::make_mut(&mut self.extras).animation_iteration_counts = src.animation_iteration_counts.clone();
+                Rc::make_mut(&mut self.extras).animation_directions = src.animation_directions.clone();
+                Rc::make_mut(&mut self.extras).animation_fill_modes = src.animation_fill_modes.clone();
+                Rc::make_mut(&mut self.extras).animation_play_states = src.animation_play_states.clone();
+                Rc::make_mut(&mut self.extras).animation_timings = src.animation_timings.clone();
+                Rc::make_mut(&mut self.extras).animation_timelines = src.animation_timelines.clone();
+                Rc::make_mut(&mut self.extras).animation_range_starts = src.animation_range_starts.clone();
+                Rc::make_mut(&mut self.extras).animation_range_ends = src.animation_range_ends.clone();
             }
             "box-shadow" => Rc::make_mut(&mut self.extras).box_shadows = src.box_shadows.clone(),
             other if other.starts_with("--") => {
@@ -4060,9 +4045,9 @@ fn parse_animation_range_shorthand(v: &str) -> (Vec<AnimationRangeEdge>, Vec<Ani
 fn parse_animation_shorthand(style: &mut ComputedStyle, value: &str) {
     // The `animation` shorthand resets the reset-only timeline and range
     // longhands to their initial values.
-    style.animation_timelines.clear();
-    style.animation_range_starts.clear();
-    style.animation_range_ends.clear();
+    Rc::make_mut(&mut style.extras).animation_timelines.clear();
+    Rc::make_mut(&mut style.extras).animation_range_starts.clear();
+    Rc::make_mut(&mut style.extras).animation_range_ends.clear();
     let mut names = Vec::new();
     let mut durations = Vec::new();
     let mut delays = Vec::new();
@@ -4124,14 +4109,14 @@ fn parse_animation_shorthand(style: &mut ComputedStyle, value: &str) {
         timings.push(timing);
     }
     if !names.is_empty() {
-        style.animation_names = names;
-        style.animation_durations = durations;
-        style.animation_delays = delays;
-        style.animation_iteration_counts = counts;
-        style.animation_directions = directions;
-        style.animation_fill_modes = fills;
-        style.animation_play_states = states;
-        style.animation_timings = timings;
+        Rc::make_mut(&mut style.extras).animation_names = names;
+        Rc::make_mut(&mut style.extras).animation_durations = durations;
+        Rc::make_mut(&mut style.extras).animation_delays = delays;
+        Rc::make_mut(&mut style.extras).animation_iteration_counts = counts;
+        Rc::make_mut(&mut style.extras).animation_directions = directions;
+        Rc::make_mut(&mut style.extras).animation_fill_modes = fills;
+        Rc::make_mut(&mut style.extras).animation_play_states = states;
+        Rc::make_mut(&mut style.extras).animation_timings = timings;
     }
 }
 

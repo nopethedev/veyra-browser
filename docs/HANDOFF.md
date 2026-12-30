@@ -7000,3 +7000,9 @@ box_shadows + background collections moved into Rc<StyleExtras> (Deref reads,
 Rc::make_mut writes). ComputedStyle 3064 -> 2928 B. Checksum 345824525;
 cargo test 941/0/1; offline 9/9 both, paint diff 0, errors 0. Remaining:
 animation/transition, timeline, grid, anchor, mask.
+
+## r213 memory: StyleExtras stage 2 landed (2026-12-30)
+
+22 animation/transition/timeline Vec fields moved into Rc<StyleExtras>.
+ComputedStyle 2928 -> 2400 B (-528). Checksum 345824525; cargo test 941/0/1;
+offline 9/9 both, paint diff 0, errors 0. Remaining: grid, anchor, mask.
