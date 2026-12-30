@@ -351,6 +351,9 @@ thread_local! {
     static PROFILE_FRAGMENT_GROUP_NS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     // Layout-subphase ns for the current flush. Indices follow LAYOUT_SUB_NAMES.
     static PROFILE_LAYOUT_SUB_NS: std::cell::Cell<[u64; 18]> = const { std::cell::Cell::new([0; 18]) };
+    /// First-load sub-phases: 0 box-tree layout, 1 box-path cache, 2 full finish.
+    static PROFILE_FULL_DOC_SUB_NS: std::cell::Cell<[u64; 3]> = const { std::cell::Cell::new([0; 3]) };
+    static PROFILE_FULL_DOC_SUB_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     // Nonzero while a caller already accounts for the nested finish_tree time.
     static PROFILE_FINISH_TREE_SUPPRESS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static PATCH_TEXT_SHIFT_SCANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -485,6 +488,15 @@ fn add_layout_sub(index: usize, ns: u64) {
 
 pub fn profile_layout_subphases() -> [u64; 18] {
     PROFILE_LAYOUT_SUB_NS.with(|c| c.get())
+}
+
+pub fn profile_full_doc_subphases() -> [u64; 3] {
+    PROFILE_FULL_DOC_SUB_NS.with(|c| c.get())
+}
+
+pub fn reset_full_doc_subphases() {
+    PROFILE_FULL_DOC_SUB_NS.with(|c| c.set([0; 3]));
+    PROFILE_FULL_DOC_SUB_ON.with(|c| c.set(true));
 }
 
 fn profile_finish_sub_on() -> bool {
@@ -1679,6 +1691,8 @@ fn layout_document_pass(
         anchors: anchors.clone(),
         style_override: None,
     };
+    let prof_full = PROFILE_FULL_DOC_SUB_ON.with(|c| c.get());
+    PROFILE_FULL_DOC_SUB_ON.with(|c| c.set(false));
     let mut tree = LayoutTree {
         viewport,
         content_size: viewport,
@@ -1696,6 +1710,7 @@ fn layout_document_pass(
         viewport.w.max(1.0)
     };
     engine.icb_w = root_w;
+    let t_boxes = prof_full.then(Instant::now);
     let mut root = engine.layout_element(
         html,
         None,
@@ -1715,10 +1730,33 @@ fn layout_document_pass(
     tree.texts = engine.texts;
     tree.images = engine.images_out;
     tree.root = Some(root);
+    if let Some(t) = t_boxes {
+        PROFILE_FULL_DOC_SUB_NS.with(|c| {
+            let mut a = c.get();
+            a[0] = a[0].saturating_add(t.elapsed().as_nanos() as u64);
+            c.set(a);
+        });
+    }
+    let t_paths = prof_full.then(Instant::now);
     rebuild_box_path_cache(&mut tree);
+    if let Some(t) = t_paths {
+        PROFILE_FULL_DOC_SUB_NS.with(|c| {
+            let mut a = c.get();
+            a[1] = a[1].saturating_add(t.elapsed().as_nanos() as u64);
+            c.set(a);
+        });
+    }
     tree.paint_tree_id = next_paint_tree_id();
     tree.paint_edits.clear();
+    let t_fin = prof_full.then(Instant::now);
     finish_tree(&mut tree, doc);
+    if let Some(t) = t_fin {
+        PROFILE_FULL_DOC_SUB_NS.with(|c| {
+            let mut a = c.get();
+            a[2] = a[2].saturating_add(t.elapsed().as_nanos() as u64);
+            c.set(a);
+        });
+    }
     tree.cell_widths = cell_widths;
     tree.row_layouts = row_layouts;
     tree.table_geometry = table_geometry;

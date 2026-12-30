@@ -6825,3 +6825,12 @@ Checksum held. Best-of-5: `layout_children` −0.258 (marginal), untouched
 Reverted; no gate/full-gate rerun. Next: make `candidate` mutable by path
 (`box_at_mut`) or move children out before the patch call, then shift the tail
 in place.
+
+## r190 layout: first-load sub-timers landed (2026-12-30)
+
+Parent `a6138cfa` (code `cf7713f5`). Added `full_boxes_ns`, `full_paths_ns`,
+`full_finish_ns` to the profile line via `layout_document_pass` timers (on
+only with `VEYRA_PROFILE_FLUSH`). Measured: layout_full_doc 2.27 ms mean, box
+tree layout 2.18 (96%), box paths 0.015, finish 0.07. First-load cost is one
+opaque box-tree layout loop; split inside `layout_element` next. Checksum
+held. Build passed; full gates not run (profiling only).
