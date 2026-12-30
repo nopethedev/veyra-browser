@@ -1,0 +1,12 @@
+wall_ms base_min=49665.2 base_med=70933.6 base_spread=63663.2 branch_min=57712.6 branch_med=76973.3 branch_spread=32334.1 paired_med_delta=2388.6 deltas=+26695.7 +2388.6 +5152.2 +2318.6 -982.5 +7757.6 -6158.6 +17559.4 -8588.7
+layout_ms base_min=10806 base_med=16826.0 base_spread=11589 branch_min=15561 branch_med=17709 branch_spread=10350 paired_med_delta=2260 deltas=+4520.0 -2329.0 +377.0 +7794.0 -3659.0 +2260.0 +2410.0 +6544.0 -171.0
+flush_layout_ms base_min=8283.9 base_med=10728.7 base_spread=6772.7 branch_min=5009.3 branch_med=12099.9 branch_spread=18210.9 paired_med_delta=2699.8 deltas=+11559.0 +564.6 +2699.8 +1777.0 +8623.8 +4345.6 +5362.3 +746.4 -3658.9
+script_ms base_min=4297 base_med=6210.0 base_spread=6923 branch_min=4439 branch_med=5275 branch_spread=3836 paired_med_delta=-107 deltas=-925.0 +583.0 -376.0 -2138.0 +1618.0 +1762.0 -107.0 +142.0 -218.0
+timer_callback_ms base_min=7219.0 base_med=10299.6 base_spread=8967.4 branch_min=10642.6 branch_med=12382.7 branch_spread=3539.5 paired_med_delta=1859.9 deltas=+3318.9 +1345.6 +397.6 +2508.1 -4123.6 +5132.4 +1859.9 +5612.6 +1398.0
+microtask_job_ms base_min=16099.3 base_med=30202.15 base_spread=43413.2 branch_min=21804.1 branch_med=29644.4 branch_spread=16378.9 paired_med_delta=1485.7 deltas=+17754.0 +3921.5 +2373.4 -2552.2 -7194.4 +1485.7 +679.0 +9285.1 -8176.4
+frame_max_ms base_min=1775.6 base_med=2289.85 base_spread=1714.2 branch_min=2231.5 branch_med=3016.1 branch_spread=2247.8 paired_med_delta=776.8 deltas=+1413.9 -677.5 +1078.3 +48.2 +1255.5 -174.2 +776.8 +1454.6 +280.9
+paint_ms base_min=810 base_med=1083.0 base_spread=975 branch_min=825 branch_med=1017 branch_spread=515 paired_med_delta=-16 deltas=-185.0 -413.0 +93.0 -134.0 -103.0 -16.0 +48.0 +225.0 +229.0
+flush_layout_calls base_min=113 base_med=130.0 base_spread=31 branch_min=91 branch_med=131 branch_spread=80 paired_med_delta=6 deltas=+46.0 -6.0 +6.0 -16.0 +6.0 +3.0 +8.0 +24.0 -40.0
+flush_layout_full base_min=4 base_med=11.5 base_spread=8 branch_min=4 branch_med=12 branch_spread=15 paired_med_delta=1 deltas=+8.0 +0.0 +0.0 -1.0 +1.0 +1.0 +1.0 +8.0 -8.0
+boxes_laid base_min=15192 base_med=18831.0 base_spread=5203 branch_min=17756 branch_med=19305 branch_spread=4747 paired_med_delta=1376 deltas=+3089.0 +2389.0 +1376.0 -400.0 +1960.0 -1742.0 +4579.0 -822.0 -1461.0
+dirty_roots_max base_min=19 base_med=38.0 base_spread=211 branch_min=19 branch_med=39 branch_spread=211 paired_med_delta=2 deltas=+22.0 +0.0 +1.0 +19.0 +2.0 +9.0 -19.0 -192.0 +199.0

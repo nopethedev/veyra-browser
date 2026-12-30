@@ -97,6 +97,12 @@ this branch; the r178 cuts do not add to the flush median.
   run, 1 full + 15 subtree layouts each, paint diff 0, errors 0 on both
   fixtures.
 - Live watch page (`perf_page`, 1024x768, `--wait=6000 --frames=20
-  --paintcheck=1`): see `live.jsonl` / `live.log` and the summary below.
+  --paintcheck=1`): `live.jsonl` has 25 runs, 19 qualified (base 10/10, branch
+  9/10). Every run settled with watch true, metadata true, zero errors and
+  `paint_check_diff=0`. The branch's pair 10 got 3 recommendations instead of 4
+  in all three attempts (the same page variation r156 saw with pair 10), so
+  pair 10 has no qualified branch side. `live-summary.txt` holds the numbers;
+  wall median base 70,933.6 ms (spread 63,663.2) vs branch 76,973.3 (spread
+  32,334.1), paired median +2,388.6 ms. No live speedup is claimed.
 
 Binaries: `binaries.sha256`.

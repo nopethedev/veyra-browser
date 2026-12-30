@@ -6548,7 +6548,12 @@ off in `compute()`, which clears the style maps, and for shadow hosts and
   timing-sensitive shared-worker test; it passed 3/3 isolated and in the
   clean workspace run); conformance 155/155; testsite 164/164 both engines;
   checksum -1171028155; offline 9 runs per fixture, 27,611 and 24,039 boxes,
-  paint diff 0, errors 0; live watch-page pairs in `artifacts/youtube/r178`.
+  paint diff 0, errors 0. Live watch page: 25 runs, 19 qualified (base 10/10,
+  branch 9/10; the branch's pair 10 got 3 recommendations in three attempts,
+  not 4), every run settled with watch and metadata true, zero errors and
+  paint check diff 0; wall median 70,933.6 ms (spread 63,663.2) base vs
+  76,973.3 (spread 32,334.1) branch, paired median +2,388.6 ms, no live
+  speedup claim.
 - **Left:** the child loop for dirty rows, the incremental finish walk and
   text-ink rebuild, full-document layout, and in-place box path updates. The
   style subtree skip needs a live-page timing check; the flush metric did not

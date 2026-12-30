@@ -1,0 +1,26 @@
+1 base 1 True 57003.9
+1 branch 1 True 83699.6
+2 base 1 True 80891.8
+2 branch 1 True 83280.4
+3 base 1 True 77153.9
+3 branch 1 True 82306.1
+4 base 1 True 74654.7
+4 branch 1 False 80575.7
+4 branch 2 True 76973.3
+5 base 1 False 67976.3
+5 base 2 True 91029.2
+5 branch 1 False 70139.7
+5 branch 2 True 90046.7
+6 base 1 True 63780.1
+6 branch 1 True 71537.7
+7 base 1 True 63871.2
+7 branch 1 True 57712.6
+8 base 1 True 49665.2
+8 branch 1 True 67224.6
+9 base 1 True 67212.5
+9 branch 1 True 58623.8
+10 base 1 True 113328.4
+10 branch 1 False 81405.4
+10 branch 2 False 100894.0
+10 branch 3 False 97365.6
+LIVE_DONE
