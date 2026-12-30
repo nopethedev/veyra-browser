@@ -6865,3 +6865,7 @@ No code change; tree identical to `e462ab01`.
 ## r195 layout: tag string borrow (2026-12-30)
 
 `3b24e4be`: inline replaced-size check uses `doc.tag_name(node)` `&str` directly instead of `to_string()`. Build passed; checksum 345824525, rows 400, reads 5400. No measurement.
+
+## r196 layout: remaining child vec reserves (2026-12-30)
+
+`b9d0e32e`: flex out-of-flow, grid and table child vecs reserve from `doc.children(node).len()`; build passed, checksum 345824525, rows 400, reads 5400. No measurement.
