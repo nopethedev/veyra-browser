@@ -6977,3 +6977,12 @@ watch gate. RAM RSS medians (5 runs): blank 42 MB, light 40, 10 light tabs
 NotSupportedError in headless shell; not a playing-video number). Top holds:
 ~40 MB base/JS runtime, computed styles >=12.1 MB on watch_like (3946 x
 3064 B), ~9.5 MB marginal per tab. Next: shrink computed-style storage.
+
+## r210 memory: ComputedStyle shrink analysed, no cut landed (2026-12-30)
+
+ComputedStyle has 159 fields, 42 owned String/Vec headers = 1008 bytes alone,
+so <1024 bytes needs an Rc<StyleExtras> side table for the rare groups and
+updates to every access; not done safely in this turn. Size stays 3064 B; RAM
+table unchanged from r209 (blank 42, light 40, 10 tabs 137, watch 77 MB).
+Layout r204 parked. Next: move grid/anchor/mask/animation/transition/timeline/
+background/shadow collections into one Rc side table.
